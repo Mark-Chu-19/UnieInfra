@@ -4,16 +4,18 @@
 # TokenSpeed on NVIDIA GB10 (DGX Spark: sm_121, aarch64, 128 GB unified memory).
 # Build on the GB10 itself, from the repository root:
 #
-#   docker build -f unieinfra/gb10/Dockerfile -t unieinfra:gb10-main .
+#   docker build -f unieinfra/gb10/Dockerfile -t unieinfra:gb10-dev .
+#
+# (not unieinfra:gb10-main: the GB10 CI runs its tasks in that image)
 #
 # Same recipe as docker/Dockerfile.nvidia, but on the runner image whose
 # flashinfer-jit-cache matches the flashinfer-python pin in
-# tokenspeed-kernel/python/requirements/cuda.txt (0.7.2 since upstream #2338;
+# tokenspeed-kernel/python/requirements/cuda.txt (0.7.4 as of the 2026-11-22 rebase;
 # a mismatched image fails the kernel build on flashinfer's version check),
 # and with native
 # kernels for sm_121a only: the default list (9.0a/10.0a) has no SASS a GB10
 # can run, and an `a` target is not forward compatible across minor versions.
-FROM lightseekorg/tokenspeed-runner:cu130-torch-2.14.0-flashinfer-0.7.2
+FROM lightseekorg/tokenspeed-runner:cu130-torch-2.14.0-flashinfer-0.7.4
 
 USER root
 

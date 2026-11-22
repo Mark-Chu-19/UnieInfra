@@ -71,7 +71,7 @@ vLLM 自己的 Spark 文章建議 `--max-num-seqs 4`（「超過 4 個 TTFT 會�
 
 1. **沒有「VRAM 滿了」這件事，只有「整台機器記憶體滿了」**：OOM 不是一個 CUDA error，是整台機器凍住（vLLM 使用者回報 MemAvailable 一分鐘內歸零、earlyoom 救不回來、沒有 BMC 只能拔電）。
 2. **cgroup 看不到 GPU 配置**：`docker --memory` 擋不住（實測 10.7 GB 的 GPU 配置，cgroup 只記了 377 MB）。
-3. **page cache 跟 GPU 搶同一池**：讀完 checkpoint 留下的 page cache 讓 `cudaMemGetInfo` 以為沒記憶體了（kernel_zoo B1，已修 b5e5e71c）。
+3. **page cache 跟 GPU 搶同一池**：讀完 checkpoint 留下的 page cache 讓 `cudaMemGetInfo` 以為沒記憶體了（kernel_zoo B1，已修 `68543dd25`）。
 4. **任何 host↔device 拷貝都是純浪費**：同一條 DRAM 自己拷給自己，還佔兩倍空間。TS 的 KVStore host tier、retraction snapshot pool、預設 weight loader 的 H2D copy 都屬此類。
 5. **CPU 配的記憶體 GPU 直接可讀**（ATS / NVLink-C2C 一致性；`deviceQuery` 報 `Integrated GPU sharing Host Memory: Yes`）：mmap 的檔案可以 `cudaHostRegister` 後直接當權重用 —— 零拷貝載入的基礎。GPU 走 ATS 讀這種記憶體的頻寬還沒人量過，是本計畫第一個要做的微實驗。
 6. **`nvidia-smi` 報 N/A**：所有記憶體決策要改看 `/proc/meminfo` 的 MemAvailable。
@@ -213,7 +213,7 @@ Ready time：482–497 s。
   3. 混合精度策略：GDN / attention 層留 FP8（ai-muninn 的 hybrid 教訓），MLP 走 NVFP4；`modelopt_mixed` 已支援 per-layer 格式。
   4. MoE：`flashinfer_cutlass_nvfp4` 在 sm_121 admitted 但未測；備案 Marlin MXFP4。
 - **驗收**：WP0 圖上 TS NVFP4 c=1 與 vLLM NVFP4（無 MTP）持平；prefill ≥ vLLM 的 1,900 tok/s。
-- **風險**：PTX / 靜默錯誤（sm_120 kernel 在 sm_121 跑出垃圾但不報錯，有人踩過）→ 每個 kernel 先過 numerics 比對再上整模型；FlashInfer 版本漂移（runbook 已從 0.6.18 → 0.7.1rc2 → 0.7.2 跟著 main 的 pin 走，每次 rebase 都要對一次）。
+- **風險**：PTX / 靜默錯誤（sm_120 kernel 在 sm_121 跑出垃圾但不報錯，有人踩過）→ 每個 kernel 先過 numerics 比對再上整模型；FlashInfer 版本漂移（runbook 已從 0.6.18 → 0.7.1rc2 → 0.7.2 → 0.7.4 跟著 main 的 pin 走，每次 rebase 都要對一次，見 kernel_zoo F3）。
 
 ### WP3 推測解碼：MTP → DSpark → tree
 
@@ -267,7 +267,7 @@ Ready time：482–497 s。
 ### WP7 統一記憶體原生的記憶體管理（L2 的第一步，也是這台機器的日常痛點）
 
 - **目標**：(a) 一個 `--memory-budget-gb` 絕對預算（vLLM 社群在要、還沒有）；(b) 永不凍機；(c) 跟 CI / 常駐服務 / 桌面共存；(d) 整池 prefix cache。
-- **現有基礎**：`get_available_gpu_memory` 的 `is_integrated` 分支（b5e5e71c）；KVStore L2 host tier（預設開、ratio 2.0、pinned）與 retraction pool（pinned）—— 在 GB10 上是複本；`--enable-memory-saver`（TorchMemorySaver 區域）；C++ scheduler 擁有 KV block。
+- **現有基礎**：`get_available_gpu_memory` 的 `is_integrated` 分支（`68543dd25`）；KVStore L2 host tier（預設開、ratio 2.0、pinned）與 retraction pool（pinned）—— 在 GB10 上是複本；`--enable-memory-saver`（TorchMemorySaver 區域）；C++ scheduler 擁有 KV block。
 - **要做**：
   1. **預設策略**：`is_integrated` 時預設關 KVStore host tier 與 retraction pinned pool（kernel_zoo B2，需團隊決定，AGENTS.md 要求行為選擇明確）；文件化「在 Spark 上這些 tier 沒意義，因為 host 就是 device」。
   2. **絕對預算 + 保留量**：`--memory-budget-gb` 與 `--host-reserve-gb`（預設 20，對應 vLLM 使用者實測的凍機門檻 ~20 GiB），sizing 全部以 MemAvailable 為準；CUDA graph reserve、JIT 尖峰（FlashInfer 平行 cicc 20–30 GB）納入預算。
@@ -320,7 +320,7 @@ Ready time：482–497 s。
 3. **精度**：NVFP4 hybrid、BF16 GDN state、推測解碼與量化的交互；GSM8K 200 題太少，WP0 加長生成的 drift 測試。
 4. **時間都花在跟 upstream 同步**：main 每週變（kernel_zoo C6），plugin 簽名跟不上；WP0 的 trait / kwargs AST 對照測試要先做成 CI。
 5. **GB10 是共用機**：CI runner、常駐服務、網路曾斷三天；實驗要可中斷、結果要落盤（`run.sh` 已做）。
-6. **同事回報的潛在 bug（2026-10-22）**：這批 bring-up 改動被指出可能有 bug，尚未指明哪一個；候選與 rebase 後發現的 scaled-FP8 缺口記在 `kernel_zoo.md` F 節。進 WP1 之前先把它釐清。
+6. **同事回報的潛在 bug（2026-10-22）**：這批 bring-up 改動被指出可能有 bug，尚未指明哪一個；候選與 rebase 後發現的 scaled-FP8 缺口記在 `kernel_zoo.md` F 節。2026-11-22 從程式碼看，最可能的 trtllm-gen decode 在 main 已修（F4）。進 WP1 之前先跟回報人確認。
 7. **單人力**：WP4 階梯 3 與 WP7 步驟 4 是 scheduler / allocator 級改動，需要 Roy 或 WMC 參與；本計畫的 A、B 階段單人可做。
 
 ---

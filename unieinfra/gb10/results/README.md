@@ -4,6 +4,8 @@ Summaries copied from the GB10 logs (`~/unieinfra-main/logs/<run>/metrics.json`)
 JSON from `vllm bench serve` stays on the box. Shapes: `unique` 1024 in / 128 out, `shared` 1024-token
 shared prefix + 256 new / 128 out, `long` 6144 in / 128 out, `longshared` 6144-token shared prefix + 256 new.
 `util` is `--gpu-memory-utilization 0.6`; the other serve flags are in each `metrics.json`.
+`rev` is the commit each run was measured at. All four predate the 2026-10-22 and 2026-11-22 rebases,
+so those hashes are not on the current branch.
 
 | run | rev | what it tests | ready | KV | GSM8K |
 |---|---|---|---|---|---|

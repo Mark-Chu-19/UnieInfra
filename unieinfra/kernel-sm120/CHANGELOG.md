@@ -7,8 +7,8 @@ derived from, what it reuses, what it changes — is in
 
 ## 0.8.0 — 2026-10-19
 
-Ported from the `unieai` branch to `main` (commits 717e0b98, b7e86154,
-07696f3d). The entries below this one describe the plugin as it was on
+Ported from the `unieai` branch to `main` (commits 66fbf8b12, 400378798,
+3b0c57b7f). The entries below this one describe the plugin as it was on
 `unieai`; where they say a family is "not wired", this entry is current.
 
 ### Changed

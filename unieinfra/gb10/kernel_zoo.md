@@ -35,7 +35,8 @@ NVIDIA 的 compute capability 是兩條產品線，不是一條階梯：sm_100/1
 - **根因**：`if platform.is_hopper_plus:` → 給 sm_90 的大 tile；sm_12x 版本號 ≥ 9.0。
 - **修法**：用 per-block opt-in shared memory 預算決定 tile（< 128 KB 走小 tile）。
 - **怎麼抓**：測試要涵蓋 head_dim 256（原本只測 64/128，所以 level 1 沒抓到）。
-- **出處**：main `gb10` 54a85c2f（移植自 unieai mha_prefill.py）。
+- **出處**：修正本身是 main 的 `8d9414fe`（WMC，跟我們移植自 unieai mha_prefill.py 的版本等價）；
+  head_dim 256 的測試在 `c3a4652fe`（見 F1）。
 
 ### A4. 讀了不存在的裝置屬性 → 永遠是 0
 - **症狀**：`PlatformInfo.max_shared_memory_per_sm == 0`，在所有 CUDA 裝置上。
@@ -53,7 +54,7 @@ NVIDIA 的 compute capability 是兩條產品線，不是一條階梯：sm_100/1
 - **根因**：整合式 GPU 上 `mem_get_info` = `MemFree`；讀 checkpoint 留下的 page
   cache 被當成已用。實測同時刻 `mem_get_info` 62.6 GB vs `MemAvailable` 116.8 GB。
 - **修法**：`props.is_integrated` 時取 `max(mem_get_info, psutil MemAvailable)`。
-- **出處**：main `gb10` b5e5e71c。
+- **出處**：`68543dd25`（rebase 前是 `b5e5e71c`）。
 
 ### B2. Host tier 在統一記憶體上是重複佔用
 - **症狀**：`Not enough Host memory for the compact Host cache: requesting 103.28 GB`。
@@ -79,12 +80,14 @@ NVIDIA 的 compute capability 是兩條產品線，不是一條階梯：sm_100/1
 - **另一半問題**：main 的 Triton kernel 寫 `q.to(k.dtype)` / `p.to(v.dtype)`，
   方向是把 Q **往下**轉成 FP8；改成 `k.to(q.dtype)`、`v.to(q.dtype)`、`p.to(q.dtype)`。
   dtype 相同時是 no-op，BF16 路徑不變。
-- **runtime**：不能直接拿掉「q 轉 fp8」，sm_100 的 FA4 / trtllm-gen 就是要 fp8 q。
-  改成啟動時查 registry：兩個 op 都有 fp8-q kernel 就轉，否則保持 model dtype
-  （`mha_fp8_cache_query_dtype`）。
+- **runtime**：不能直接拿掉「q 轉 fp8」，fa3 / fa4 就是要 fp8 q。main（nctu6，11-18 合入）
+  現在是 `MHAAttnBackend.cast_query_to_fp8 = kernel_solution in ("fa3", "fa4")`，其他 solution
+  一律保持 model dtype，prologue 的 `query_dtype` 也照這個決定。我們原本的 registry 探測版
+  （`mha_fp8_cache_query_dtype`）在 2026-11-22 rebase 時拿掉，只留一套（見 F6）。
+- **登記**：「bf16 q × fp8 KV」的 Triton signature main 也已經有（`_Q_OVER_FP8_KV_SIGNATURES`）。
 - **數值**：tl.dot 的 kernel 跟「同一份 fp8 資料轉回 bf16」逐 bit 一致；逐元素的
   非 grouped decode 差 1 bf16 ulp（2⁻⁷）。
-- **出處**：main `gb10-fp8-kv` 55ca2051、0169bb28。
+- **出處**：kernel 轉型方向 `fb6ca9f99`、1 ulp 測試 `12e1d8a17`（rebase 前是 `55ca2051`、`0169bb28`）。
 
 ### C2. Plugin 的 per-module try/except 把錯誤變成「沒註冊」
 - **症狀**：plugin 的 FP8 GEMM 在 sm_120 上從來沒註冊過，log 只有 warning。
@@ -192,7 +195,7 @@ NVIDIA 的 compute capability 是兩條產品線，不是一條階梯：sm_100/1
 ## F. 2026-10-22 rebase 到 main（d71ea804 → 87a789d1，約 200 個 upstream commit）之後
 
 ### F1. 同一個 bug 兩邊各修一次 → rebase 時只留測試
-- `54a85c2f`（Triton prefill tile 依 shared memory 選）跟 WMC 已合進 main 的 `8d9414fe`
+- `54a85c2f`（現在的 `c3a4652fe`；Triton prefill tile 依 shared memory 選）跟 WMC 已合進 main 的 `8d9414fe`
   修同一件事，邏輯等價（他的版本多了 `shared_memory_per_block` fallback 與警告）。
   rebase 採 main 的版本，我們的 commit 縮成只剩 head_dim 256 的測試（`test_attention.py`）。
 - **教訓**：開工前先 `git log origin/main -- <檔案>`，同事可能已經修了。
@@ -200,16 +203,17 @@ NVIDIA 的 compute capability 是兩條產品線，不是一條階梯：sm_100/1
 ### F2. main 新增 per-tensor scaled FP8 KV cache（upstream #2414）→ 跟 C1 的 Triton 路徑有縫
 - main 現在把「checkpoint 自帶 k_scale/v_scale ≠ 1 的 FP8 cache」當成另一個 signature
   （`scaled-fp8`，`ops/attention/mha/__init__.py::_blockscaled_signature_and_scales`），
-  只有 FlashInfer trtllm-gen 的 MHA kernel 宣告它（sm_100 的 kernel）；我們 C1 的 Triton
+  只有 FlashInfer trtllm-gen 的 MHA kernel 宣告它（封頂在 sm_103）；C1 的 Triton
   「bf16 q × fp8 KV」只宣告 unit-scale 的 dense fp8 signature，讀出來也沒乘 scale。
 - **誰會碰到**（2026-10-22 追到底）：loader 把非 1 的 KV scale tensor 從權重裡抽出來，交給模型的
-  `load_kv_cache_scales`；**只有 Nemotron-H 實作了這個 hook**（`models/nemotron_h.py`）。Qwen
+  `load_kv_cache_scales`；**只有 Nemotron 系列實作了這個 hook**（`models/nemotron_h.py`、
+  `nemotron_h_nextn.py`、`nemotron_omni.py`，2026-11-22 再查一次）。Qwen
   系列沒有 → 帶 KV scale 的 Qwen checkpoint 在 **載入時** 就 `ValueError: checkpoint KV-cache
   scales …; only unit KV-cache scales are supported`，跟 kernel、跟 KV dtype 都無關。
   所以：
   1. 現在的 BF16 Qwen3.8-27B + fp8 KV：scale = 1，完全沒事。
   2. Nemotron-H + fp8 KV 在 GB10：scaled signature 找不到 Triton → 第一次 forward
-     `NoKernelFoundError`；啟動檢查 `mha_fp8_cache_query_dtype` 只探 dense signature，看不到。
+     `NoKernelFoundError`（啟動時不會檢查，要到第一次 forward 才報錯，但不會悄悄算錯）。
   3. **WP2 的實際阻礙**：ModelOpt 出的 NVFP4 checkpoint 常帶 `kv_cache_quant_algo: FP8` 與
      k_scale/v_scale；這種 Qwen checkpoint TS 根本載不進來（任何 GPU 都一樣），要先給 Qwen 模型
      加 `load_kv_cache_scales`（upstream 層級的工作），加了之後 GB10 上才會輪到上面第 2 點的縫。
@@ -219,31 +223,62 @@ NVIDIA 的 compute capability 是兩條產品線，不是一條階梯：sm_100/1
   繞法。GB10 上 **沒有** Triton 以外的 attention kernel 可選：trtllm-gen 要 sm_100、FA2 沒有
   aarch64 build、plugin 的 FlashInfer decode 只收 bf16/fp16。
 - 修法候選：Triton kernel 多宣告 scaled-fp8 signature 並在 upcast 後乘 descale（FlashInfer
-  那邊是 `k_descale, v_descale = fp8_kv_scales`），或讓 `mha_fp8_cache_query_dtype` 也探
-  scaled signature 在啟動時就報錯。**未修。**
+  那邊是 `k_descale, v_descale = fp8_kv_scales`），或在 backend 初始化時就檢查 scaled
+  signature 有沒有 kernel，提早報錯。**未修。**
 
-### F3. FlashInfer pin 0.7.1rc2 → 0.7.2（upstream #2338）
-- `tokenspeed-kernel/python/requirements/cuda.txt` 現在是 `flashinfer-python==0.7.2`；runbook
-  的 base image（`unieinfra/gb10/Dockerfile`、`build_wheels.sh`）原本是 0.7.1rc2，kernel build
-  會再撞 jit-cache 版本檢查（同 65f5c809 當初的問題）。已改成
-  `cu130-torch-2.14.0-flashinfer-0.7.2`（Docker Hub 有），**GB10 上尚未重建驗證**。
+### F3. FlashInfer pin 0.7.1rc2 → 0.7.2（upstream #2338）→ 0.7.4（2026-11-22 rebase 時）
+- base image 的 flashinfer-jit-cache 要跟 `tokenspeed-kernel/python/requirements/cuda.txt` 的
+  `flashinfer-python` pin 一致，否則 kernel build 撞版本檢查（同 `41af71f9b` 當初的問題）。
+- 10-22 改成 0.7.2 時只改了 `Dockerfile`、`build_wheels.sh`，**`run.sh` 的 `BASE_IMAGE` 漏改，還是
+  0.7.1rc2**；`run.sh` 用它下載模型、在 check 時安裝 wheel，所以 wheel 跟安裝它的 image 不一致。
+- 2026-11-22：main 的 pin 是 0.7.4，三個檔案都改成 `cu130-torch-2.14.0-flashinfer-0.7.4`（Docker
+  Hub 有 arm64）。**GB10 上尚未重建驗證**。每次 rebase 都要對一次這三個檔案。
 - main 自己的 `docker/Dockerfile.nvidia_gb10`（CI 用）還停在 0.6.18 base，CI 的 kernel 編譯
   是否還過要看下一次 `/ci-run`。
 
 ### F4. 同事回報：這批改動可能有潛在 bug（2026-10-22，尚未指明是哪一個）
 - 尚未定位。依 rebase 後的審視，最值得先看的三處：
-  1. F2 的 scaled-fp8 縫（C1 的 `55ca2051`）。
-  2. `b5e5e71c`（`is_integrated` 時 KV sizing 取 `max(mem_get_info, MemAvailable)`）：
+  1. F2 的 scaled-fp8 縫（C1 的 `fb6ca9f99`）。
+  2. `68543dd25`（`is_integrated` 時 KV sizing 取 `max(mem_get_info, MemAvailable)`）：
      MemAvailable 把可回收 page cache 算進來，但 page cache 若正被另一個 process（CI、常駐
      服務）的 mmap 權重佔著，回收會逼它們重讀磁碟；在共用機上可能把別人的服務拖慢。
      KV 佔比用 `--gpu-memory-utilization 0.6` 時有緩衝，0.95 預設值時未測。
   3. `5246eab6`（trtllm-gen MHA extend 的 max_arch 11.9）：decode 那支（`flashinfer_trtllm_mha_decode`）
      仍是 min 10.0 無上限，無 plugin、預設 `mha` backend 時會在 sm_121 被選中但沒驗證過。
+- **2026-11-22 從程式碼重新審視**（回報人還沒確認是哪一個）：
+  - 第 3 個最可能。BF16 KV、預設 `mha` backend（solution 不鎖）、沒裝 plugin 時，decode 會選到
+    trtllm-gen（SPECIALIZED 12 > Triton PORTABLE 4）。Roy 在 unieai 修 sm_120 的 `48a80ebb` 有兩半：
+    extend 封頂 + decode 宣告 `page_size ∈ {16,32,64,128}`（XQA 只吃這幾種，hybrid 模型的 page
+    size 常不是）；`5246eab6` 只移植了 extend。level 1 只測 extend、level 2 全帶
+    `--attention-backend triton`，所以沒抓到。**main 已修**：nctu6 10-21 在 `487d8db8d` 把 extend 和
+    decode 都封頂在 10.3（10-28 經 PR #38 合入），rebase 採 main 的版本；`28770c656` 補上 decode
+    的斷言。FP8 KV 不受影響（query 留 bf16，trtllm-gen 沒有 bf16 q × fp8 KV 的 signature）。
+  - 第 2 個是共用機上的設計風險，TS 自己不會錯。另外兩點：container 裡 `psutil` 看到的是整台
+    host 的 `/proc/meminfo`（看不到 `docker --memory`）；CUDA graph reserve 的量測
+    （`memory_delta.py`）還是用原始 `mem_get_info`，口徑跟 KV sizing 不一致。
+  - 第 1 個是 loud failure（第一次 forward 就報錯），只有 Nemotron 系列碰得到，不是潛在的錯誤數值。
 - 確認是哪一個之後把這條改成具體的 症狀 → 根因 → 修法。
 
 ### F5. kernel 套件重組（upstream #2317/#2323 gemm/moe 依實作分目錄、#2278 移除未引用 wrapper）
 - 我們改的 21 個 .py 與 plugin 全部通過靜態 import 檢查與 py_compile（Mac 上做的，沒有 CUDA）；
   plugin 的 gemm/moe 模組本來就沒註冊。真正的驗證要等 GB10 重跑 level 1。
+
+### F6. 2026-11-22 rebase 到 main（87a789d1 → eb15eb20d，1728 個 commit）
+
+- 三個衝突，兩個是 main 已經用自己的方式修了同一件事，都採 main 的版本，我們的 commit 縮成
+  main 還沒有的部分：
+  - `mha/flashinfer.py`：main 把 trtllm-gen extend / decode 都封頂在 10.3（我們是 extend 11.9）。
+    `28770c656` 只剩 capability 測試（extend + decode）。sm_107 也因此被排除，這是 main 現在的
+    行為，沒有另外改。
+  - `paged/mha.py`：main 用 `cast_query_to_fp8`（依 solution 名稱）決定 fp8 cache 時 query 要不要
+    轉 fp8，我們用 registry 探測。採 main 的，因為 prologue 的 `query_dtype` 也用它，兩套會不一致。
+    main 的 Triton kernel 本身還是把 Q / P 往下轉成 fp8，所以 `fb6ca9f99` 只留 kernel 的 upcast
+    與數值測試。
+  - `test_attention.py`：nctu6 的 `e405b044b` 讓 `require()` 帶 head_dim trait，跟我們的 head_dim
+    256 case 不衝突，兩邊都留。
+- 文件裡 rebase 前的 hash 已換成現在的；`results/` 與量測紀錄裡的 rev 是當時量測的版本，**不改**，
+  它們都量在這次 rebase 之前。
+- rebase 後只在 Mac 上做過 `py_compile` 與 `pre-commit run --all-files`，**GB10 上 level 1 / 2 都還沒跑**。
 
 ---
 

@@ -69,8 +69,8 @@ through it while the service is down.
 - `nvidia-smi` reports `memory.total` as `[N/A]` on GB10; the engine falls back
   to `torch.cuda.mem_get_info()`, which sees the whole unified pool.
 - The UnieAI sm_12x kernel plugin is in this tree at `unieinfra/kernel-sm120`
-  (imported from the `unieai` branch in 717e0b98, adapted to main's kernel
-  package in b7e86154). `build_wheels.sh` and `Dockerfile` build and install it;
+  (imported from the `unieai` branch in 66fbf8b12, adapted to main's kernel
+  package in 400378798). `build_wheels.sh` and `Dockerfile` build and install it;
   level 1 runs its tests when it imports. Its gemm and moe families are
   deliberately not registered on main (see its CHANGELOG).
 
