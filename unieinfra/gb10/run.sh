@@ -61,9 +61,11 @@ EVAL_BATCH="${GB10_EVAL_BATCH:-64}"
 # Names this run's log directory, e.g. baseline / fp8-kv / plugin.
 LABEL="${GB10_LABEL:-run}"
 # Engine flags for level 2: the GB10 CI model-test flags (test/ci/eval/*.yaml)
-# with the two changes GB10 needs to start at all.
-# - No `--kv-cache-dtype fp8_e4m3`: an fp8 cache makes the runtime cast q to
-#   fp8, and no mha_extend_with_kvcache kernel on sm_12x accepts fp8 q.
+# with the changes GB10 needs to start at all.
+# - `--attention-backend triton`: the Triton MHA kernels are the ones that run
+#   on sm_12x. They take a bf16 q over a bf16 or an fp8 cache, so
+#   `--kv-cache-dtype fp8_e4m3` also starts (results/README.md: fp8-kv); only
+#   fa3/fa4 cast q to fp8. The default stays bf16 KV, the measured baseline.
 # - `--disable-kvstore --retraction-snapshot-ratio 0`: both host tiers are on by
 #   default and sized off the device cache (103 GB for Qwen3.8-27B), but on GB10
 #   host memory is the same memory the device cache already holds.

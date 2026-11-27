@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "unieinfra-kernel-sm120"
 version = "0.8.0"
 description = "Out-of-tree tokenspeed-kernel plugins for NVIDIA sm_120"
 license = "AGPL-3.0-or-later"
-license-files = ["../LICENSE"]
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 # tokenspeed-kernel's plugin contract is documented as experimental and free to
 # change without notice, so this pins a lower bound and expects to be re-checked

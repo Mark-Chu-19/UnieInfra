@@ -89,10 +89,14 @@ addresses the pool K-last without a transpose.
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 import torch
 import triton
 import triton.language as tl
+
+if TYPE_CHECKING:
+    from tokenspeed_kernel.ops.attention.gdn import GdnStateCheckpoints
 
 logger = logging.getLogger(__name__)
 
@@ -466,6 +470,7 @@ def unieinfra_gdn_chunk_prefill_sm120(
     qk_l2norm: bool = False,
     output_final_state: bool = True,
     output_h: bool = False,
+    state_checkpoints: GdnStateCheckpoints | None = None,
 ):
     """``attention/gdn_chunk_prefill`` with ``chunk_h``/``chunk_o`` fused.
 
@@ -491,6 +496,12 @@ def unieinfra_gdn_chunk_prefill_sm120(
     from tokenspeed_kernel.ops.attention.gdn.triton import (
         triton_gdn_chunk_prefill,
     )
+
+    # Registered with state_checkpoints: {False}, like the in-tree Triton kernel.
+    if state_checkpoints is not None:
+        raise ValueError(
+            "unieinfra_gdn_chunk_prefill_sm120 stores no state checkpoints"
+        )
 
     num_seqs = (cu_seqlens.shape[0] - 1) if cu_seqlens is not None else q.shape[0]
     # output_h is declared {False} so selection never routes it here; delegating
@@ -612,6 +623,9 @@ def register_gdn() -> None:
             # Not "off" -- not implemented. output_h=True must fall back to
             # the in-tree Triton kernel, which actually writes checkpoints.
             "output_h": frozenset({False}),
+            # Stores no state checkpoints; requests for them go to a kernel
+            # that does (FlashInfer on major 10; none on sm_12x yet).
+            "state_checkpoints": frozenset({False}),
         },
     )(unieinfra_gdn_chunk_prefill_sm120)
 

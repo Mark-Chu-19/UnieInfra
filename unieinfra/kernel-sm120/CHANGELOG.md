@@ -5,6 +5,28 @@ Blackwell Server Edition) and, since 0.8.0, sm_121 (GB10 / DGX Spark). Design pr
 derived from, what it reuses, what it changes — is in
 [`docs/kernel-provenance.md`](docs/kernel-provenance.md).
 
+## Unreleased
+
+### Fixed
+
+- The fused GDN prefill takes main's `state_checkpoints` argument and declares
+  `state_checkpoints: {False}`. Main's dispatcher always passes it, so the
+  first GDN prefill raised `TypeError`; requests for checkpoints now never
+  select this kernel.
+- `tests/test_gdn_prefill.py` passes main's seven `_chunk_prefill_traits`
+  arguments.
+- The wheel ships `kernel-sm120/LICENSE` (a link to `../LICENSE`): setuptools
+  rejects `..` in `license-files`. The build needs `setuptools>=77` for the
+  SPDX `license` string.
+
+### Changed
+
+- The FlashInfer paged MHA decode registers only with
+  `UNIEINFRA_FLASHINFER_REGISTER_DECODE=1`. Main does not call its
+  `prepare_paged_mha_decode` hook, so at PLUGIN priority it made any serve
+  without `--attention-backend triton` fail at CUDA-graph capture. `level1.sh`
+  opts in for its registration and capture/replay tests.
+
 ## 0.8.0 — 2026-10-19
 
 Ported from the `unieai` branch to `main` (commits 66fbf8b12, 400378798,
@@ -35,8 +57,8 @@ Ported from the `unieai` branch to `main` (commits 66fbf8b12, 400378798,
 ### Known gaps on main
 
 - Nothing in main calls the decode kernel's `prepare_paged_mha_decode` hook,
-  so CUDA-graph capture with the plugin decode raises; `--attention-backend
-  triton` (the GB10 CI and runbook flags) keeps it from being selected anyway.
+  so CUDA-graph capture with the plugin decode raises. Since the Unreleased
+  entry the decode is opt-in (`UNIEINFRA_FLASHINFER_REGISTER_DECODE=1`).
 - The fused GDN prefill is not in main's `_DEVICE_BOUNDS_CHUNK_PREFILL` list,
   so prefill loses graph capture when it is selected.
 - FA2 needs an aarch64 `vllm_flash_attn` matching torch 2.14; none is known.

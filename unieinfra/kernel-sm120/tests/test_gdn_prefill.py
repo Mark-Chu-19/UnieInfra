@@ -102,6 +102,28 @@ def test_selection_picks_the_fused_gdn_prefill():
         "attention",
         "gdn_chunk_prefill",
         format_signature(q=fmt, k=fmt, v=fmt),
-        traits=_chunk_prefill_traits(DK, DV, HQ, HV, False, True),
+        traits=_chunk_prefill_traits(DK, DV, HQ, HV, False, True, False),
     )
     assert kernel.name == "unieinfra_gdn_chunk_prefill_sm120"
+
+
+def test_selection_skips_the_fused_gdn_prefill_for_state_checkpoints():
+    from tokenspeed_kernel.ops.attention.gdn import _chunk_prefill_traits
+    from tokenspeed_kernel.plugins import discover_plugins
+    from tokenspeed_kernel.selection import NoKernelFoundError, select_kernel
+    from tokenspeed_kernel.signature import dense_tensor_format, format_signature
+
+    discover_plugins()
+    fmt = dense_tensor_format(torch.bfloat16)
+    # The fused kernel stores no checkpoints, so it must never be picked when
+    # they are requested, whether or not another kernel covers the case.
+    try:
+        kernel = select_kernel(
+            "attention",
+            "gdn_chunk_prefill",
+            format_signature(q=fmt, k=fmt, v=fmt),
+            traits=_chunk_prefill_traits(DK, DV, HQ, HV, False, True, True),
+        )
+    except NoKernelFoundError:
+        return
+    assert kernel.name != "unieinfra_gdn_chunk_prefill_sm120"

@@ -24,19 +24,24 @@ the engine just falls back in tree. This is the check that tells them apart.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 import torch
+from unieinfra_kernel_sm120 import REGISTER_FLASHINFER_DECODE_ENV
 
 # FA2 needs a vllm_flash_attn extension the image may not carry; gemm and moe
 # are deliberately unregistered on main (see register()).
 EXPECTED = {
-    "unieinfra_flashinfer_paged_mha_decode_sm120",
     "unieinfra_gdn_chunk_prefill_sm120",
     "unieinfra_flashinfer_quantize_mxfp4_sm120",
     "unieinfra_flashinfer_quantize_nvfp4_sm120",
     "unieinfra_triton_quantize_fp8_with_scale_sm120",
     "unieinfra_triton_quantize_fp8_sm120",
 }
+# The FlashInfer decode is opt-in until main calls its CUDA-graph prepare hook.
+if os.environ.get(REGISTER_FLASHINFER_DECODE_ENV, "0") == "1":
+    EXPECTED.add("unieinfra_flashinfer_paged_mha_decode_sm120")
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.get_device_capability(0)[0] != 12,

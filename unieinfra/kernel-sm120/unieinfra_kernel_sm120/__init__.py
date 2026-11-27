@@ -32,8 +32,15 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 
 logger = logging.getLogger(__name__)
+
+# The FlashInfer paged decode is opt-in until main calls its
+# prepare_paged_mha_decode() hook. Without that hook it raises under CUDA-graph
+# capture, and at PLUGIN priority it would be the default decode for every
+# serve that does not pass --attention-backend triton.
+REGISTER_FLASHINFER_DECODE_ENV = "UNIEINFRA_FLASHINFER_REGISTER_DECODE"
 
 __all__ = ["register"]
 
@@ -45,15 +52,7 @@ def register() -> None:
     platform this plugin was not written for. A plugin that raises during
     discovery takes the host process down with it.
     """
-    import torch
-    from tokenspeed_kernel.platform import (
-        ArchVersion,
-        CapabilityRequirement,
-        current_platform,
-    )
-    from tokenspeed_kernel.registry import Priority, register_kernel
-    from tokenspeed_kernel.signature import format_signatures
-    from unieinfra_kernel_sm120.flashinfer_mha import flashinfer_paged_mha_decode
+    from tokenspeed_kernel.platform import current_platform
 
     platform = current_platform()
     # The whole sm_12x family: sm_120 (RTX PRO 6000) and sm_121 (GB10). An
@@ -79,35 +78,14 @@ def register() -> None:
     # survives for whoever revisits it. Correct and slower is still a
     # regression, and priority 16 would have made it the default.
 
-    register_kernel(
-        "attention",
-        "mha_decode_with_kvcache",
-        name="unieinfra_flashinfer_paged_mha_decode_sm120",
-        solution="flashinfer_paged",
-        capability=CapabilityRequirement(
-            vendors=frozenset({"nvidia"}),
-            min_arch_version=ArchVersion(12, 0),
-            max_arch_version=ArchVersion(12, 9),
-        ),
-        signatures=format_signatures(
-            ("q", "k_cache", "v_cache"), "dense", {torch.float16, torch.bfloat16}
-        ),
-        priority=Priority.PLUGIN,
-        traits={
-            # FlashInfer's FA2 paged template; head_dim 256 is the case measured.
-            "head_dim": frozenset({64, 128, 256}),
-            "sliding_window": frozenset({False}),
-            "sinks": frozenset({False}),
-            "logit_cap": frozenset({False}),
-            "return_lse": frozenset({False, True}),
-        },
-    )(flashinfer_paged_mha_decode)
-
-    logger.info(
-        "unieinfra-kernel-sm120: registered FlashInfer paged MHA decode at "
-        "priority %d (extend deliberately unregistered, see E36)",
-        int(Priority.PLUGIN),
-    )
+    if os.environ.get(REGISTER_FLASHINFER_DECODE_ENV, "0") == "1":
+        _register_flashinfer_decode()
+    else:
+        logger.info(
+            f"unieinfra-kernel-sm120: FlashInfer paged MHA decode NOT "
+            f"registered (set {REGISTER_FLASHINFER_DECODE_ENV}=1 to enable; "
+            f"main does not call its CUDA-graph prepare hook yet)"
+        )
 
     # The remaining families live in their own modules so that separate work can
     # proceed on each without collisions. Each is isolated: a module that fails
@@ -134,3 +112,48 @@ def register() -> None:
                 entry_point,
                 exc_info=True,
             )
+
+
+def _register_flashinfer_decode() -> None:
+    """Register the FlashInfer paged MHA decode in the PLUGIN band.
+
+    Opt-in through ``UNIEINFRA_FLASHINFER_REGISTER_DECODE=1``; see
+    ``REGISTER_FLASHINFER_DECODE_ENV``. Outside CUDA-graph capture the kernel
+    plans inline and is correct; under capture it needs
+    ``prepare_paged_mha_decode()``, which main does not call yet.
+    """
+    import torch
+    from tokenspeed_kernel.platform import ArchVersion, CapabilityRequirement
+    from tokenspeed_kernel.registry import Priority, register_kernel
+    from tokenspeed_kernel.signature import format_signatures
+    from unieinfra_kernel_sm120.flashinfer_mha import flashinfer_paged_mha_decode
+
+    register_kernel(
+        "attention",
+        "mha_decode_with_kvcache",
+        name="unieinfra_flashinfer_paged_mha_decode_sm120",
+        solution="flashinfer_paged",
+        capability=CapabilityRequirement(
+            vendors=frozenset({"nvidia"}),
+            min_arch_version=ArchVersion(12, 0),
+            max_arch_version=ArchVersion(12, 9),
+        ),
+        signatures=format_signatures(
+            ("q", "k_cache", "v_cache"), "dense", {torch.float16, torch.bfloat16}
+        ),
+        priority=Priority.PLUGIN,
+        traits={
+            # FlashInfer's FA2 paged template; head_dim 256 is the case measured.
+            "head_dim": frozenset({64, 128, 256}),
+            "sliding_window": frozenset({False}),
+            "sinks": frozenset({False}),
+            "logit_cap": frozenset({False}),
+            "return_lse": frozenset({False, True}),
+        },
+    )(flashinfer_paged_mha_decode)
+
+    logger.info(
+        f"unieinfra-kernel-sm120: registered FlashInfer paged MHA decode at "
+        f"priority {int(Priority.PLUGIN)} (extend deliberately unregistered, "
+        f"see E36)"
+    )

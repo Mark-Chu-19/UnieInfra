@@ -32,10 +32,13 @@ on a build where the re-plan does nothing.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 import torch
 from tokenspeed_kernel.ops.attention.mha import mha_decode_with_kvcache
 from tokenspeed_kernel.plugins import discover_plugins
+from unieinfra_kernel_sm120 import REGISTER_FLASHINFER_DECODE_ENV
 from unieinfra_kernel_sm120 import flashinfer_mha as fim
 
 discover_plugins()
@@ -125,10 +128,16 @@ def _capture(q, k, v, page_table, seq_lens, max_seqlen_q):
     return graph, out
 
 
-pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.cuda.get_device_capability(0)[0] != 12,
-    reason="requires an sm_12x device (sm_120 or sm_121)",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not torch.cuda.is_available() or torch.cuda.get_device_capability(0)[0] != 12,
+        reason="requires an sm_12x device (sm_120 or sm_121)",
+    ),
+    pytest.mark.skipif(
+        os.environ.get(REGISTER_FLASHINFER_DECODE_ENV, "0") != "1",
+        reason=f"FlashInfer decode is opt-in: set {REGISTER_FLASHINFER_DECODE_ENV}=1",
+    ),
+]
 
 
 @pytest.fixture(scope="module")

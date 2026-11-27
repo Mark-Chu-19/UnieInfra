@@ -75,6 +75,12 @@ if python3 -c "import unieinfra_kernel_sm120" 2>/dev/null; then
   python3 -m tokenspeed_kernel.plugins info unieinfra_sm120 | tee /tmp/plugin.txt
   [ "$(grep -c "priority=" /tmp/plugin.txt)" -gt 0 ]'
   step "UnieAI plugin tests" python3 -m pytest -q -rfs /src/unieinfra/kernel-sm120/tests
+  # The FlashInfer decode is opt-in (main does not call its CUDA-graph prepare
+  # hook yet); opt in here so its capture/replay test still runs on sm_121.
+  step "UnieAI plugin tests (FlashInfer decode opted in)" \
+    env UNIEINFRA_FLASHINFER_REGISTER_DECODE=1 python3 -m pytest -q -rfs \
+    /src/unieinfra/kernel-sm120/tests/test_registration.py \
+    /src/unieinfra/kernel-sm120/tests/test_paged_mha_decode_cuda_graph.py
 fi
 
 # The kernel tests' conftest puts ../python (the source tree, which has no
@@ -86,7 +92,7 @@ for t in \
   test_plugins.py test_selection.py \
   ops/test_layernorm.py ops/test_activation.py ops/test_kvcache.py \
   ops/test_sampling_triton.py ops/test_quantization.py ops/test_gemm.py \
-  ops/test_attention.py ops/test_attention_gdn.py \
+  ops/test_attention.py ops/test_attention_gdn.py ops/attention/test_triton_fp8_kv.py \
   nvidia/ops/test_flashinfer_mha_capability.py \
   test_extend_split_vo_gate.py test_gemma4_extend_head_dim.py; do
   [ -f "/tmp/ktest/test/$t" ] || continue
