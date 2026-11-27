@@ -23,9 +23,9 @@
 The reference is the same kernel over a bf16 cache upcast from the same fp8
 bytes. The kernel upcasts the fp8 cache to the query dtype before any math, so
 quantization error is common to both arms and what is compared is the kernel's
-handling of the storage dtype. The tl.dot kernels (extend, grouped decode) agree
-exactly; the elementwise non-grouped decode is held to one bf16 ulp, which is
-how far its fp8 and bf16 variants were measured apart on GB10.
+handling of the storage dtype. The tl.dot kernels (extend, grouped and folded
+decode) agree exactly; the elementwise non-grouped decode is held to one bf16
+ulp, which is how far its fp8 and bf16 variants were measured apart on GB10.
 """
 
 from __future__ import annotations
@@ -139,3 +139,43 @@ def test_triton_decode_over_fp8_cache_matches_upcast_cache(kv_dtype, num_q_heads
     ref = run(k_fp8.to(torch.bfloat16), v_fp8.to(torch.bfloat16))
     ulp = 0.0 if num_q_heads > num_kv_heads else 2.0**-7
     torch.testing.assert_close(out, ref, rtol=ulp, atol=ulp)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.parametrize("kv_dtype", _FP8_KV_DTYPES)
+@pytest.mark.parametrize("num_q_heads", [2, 8], ids=["mha", "gqa"])
+def test_triton_folded_decode_over_fp8_cache_matches_upcast_cache(
+    kv_dtype, num_q_heads
+):
+    # Several query rows per request (speculative verify) take the folded
+    # decode kernel, whose P.V is a tl.dot like the grouped decode's.
+    torch.manual_seed(0)
+    device = "cuda"
+    num_kv_heads, head_dim, page_size, max_seqlen_q = 2, 128, 64, 3
+    seqlens = [63, 48, 17, 200]
+    k, v, page_table = _paged_cache(seqlens, num_kv_heads, head_dim, page_size, device)
+    k_fp8, v_fp8 = k.to(kv_dtype), v.to(kv_dtype)
+    q = torch.randn(
+        len(seqlens) * max_seqlen_q,
+        num_q_heads,
+        head_dim,
+        device=device,
+        dtype=torch.bfloat16,
+    )
+
+    def run(k_cache, v_cache):
+        return mha_decode_with_kvcache(
+            q=q,
+            k_cache=k_cache,
+            v_cache=v_cache,
+            page_table=page_table,
+            cache_seqlens=torch.tensor(seqlens, device=device, dtype=torch.int32),
+            max_seqlen_k=max(seqlens),
+            max_seqlen_q=max_seqlen_q,
+            solution="triton",
+        )
+
+    out = run(k_fp8, v_fp8)
+    assert out.dtype == torch.bfloat16
+    ref = run(k_fp8.to(torch.bfloat16), v_fp8.to(torch.bfloat16))
+    torch.testing.assert_close(out, ref, rtol=0, atol=0)
