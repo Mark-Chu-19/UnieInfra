@@ -1,0 +1,53 @@
+{
+  "label": "e2-bf16state",
+  "rev": "7f9340825",
+  "serve_args": "--trust-remote-code --attention-backend triton --moe-backend triton --chunked-prefill-size 8192 --max-model-len 8192 --max-num-seqs 64 --disable-kvstore --retraction-snapshot-ratio 0 --reasoning-parser qwen3 --tool-call-parser qwen_xml --mamba-ssm-dtype bfloat16",
+  "ready_s": 769,
+  "kv_cache_gb": 36.14,
+  "kv_cache_slots": 592128,
+  "kv_cache_dtype": "torch.bfloat16",
+  "bench": [
+    {
+      "shape": "long",
+      "concurrency": 1,
+      "completed": 8,
+      "output_tok_s": 3.8143515773261725,
+      "ttft_p50_ms": 4689.5419784705155,
+      "ttft_p99_ms": 4700.868410379626,
+      "tpot_p50_ms": 227.49817786201115,
+      "tpot_p99_ms": 227.54423224179288
+    },
+    {
+      "shape": "long",
+      "concurrency": 64,
+      "completed": 256,
+      "output_tok_s": 23.209342047638366,
+      "ttft_p50_ms": 154713.73086847598,
+      "ttft_p99_ms": 293677.151619317,
+      "tpot_p50_ms": 1562.4823309765309,
+      "tpot_p99_ms": 2713.072647507427
+    },
+    {
+      "shape": "unique",
+      "concurrency": 1,
+      "completed": 8,
+      "output_tok_s": 4.31421151621973,
+      "ttft_p50_ms": 1003.7715290091,
+      "ttft_p99_ms": 1427.7696327597366,
+      "tpot_p50_ms": 225.9119602560073,
+      "tpot_p99_ms": 225.94818483503704
+    },
+    {
+      "shape": "unique",
+      "concurrency": 64,
+      "completed": 256,
+      "output_tok_s": 95.70984210183411,
+      "ttft_p50_ms": 27370.07323448779,
+      "ttft_p99_ms": 46351.66944814846,
+      "tpot_p50_ms": 468.23993704729077,
+      "tpot_p99_ms": 641.2064992756707
+    }
+  ],
+  "gsm8k": 0.935,
+  "gsm8k_n": 200
+}

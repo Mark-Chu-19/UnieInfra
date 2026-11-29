@@ -14,6 +14,10 @@ each `metrics.json`. `rev` is the commit each run was measured at. All runs but 
 | plugin-fp8kv | cf5d6b15 | FP8 KV, plugin installed (inert for attention: `--attention-backend triton` locks the solution, kernel_zoo C4) | 497 s | 36.84 GB, 1207296 slots, float8_e4m3fn | 0.965 (n=200) |
 | prefill-proof | 07696f3d | FP8 KV; `long` vs `longshared`: same 6144-token decode context, with and without its prefill | 497 s | 36.66 GB, 1201152 slots, float8_e4m3fn | - |
 | main-bf16 | 7f9340825 | BF16 KV on the rebased branch (smg gateway in front, util 0.82), plugin installed | 769 s | 33.86 GB, 554496 slots, bfloat16 | - |
+| e0-base-gsm8k | 7f9340825 | `main-bf16` flags again, GSM8K only (`unique` c=1 as a check) | 754 s | 37.42 GB, 612864 slots, bfloat16 | 0.925 (n=200) |
+| e1-fp8kv | 7f9340825 | `main-bf16` + `--kv-cache-dtype fp8_e4m3` | 753 s | 35.92 GB, 1176576 slots, float8_e4m3fn | 0.935 (n=200) |
+| e2-bf16state | 7f9340825 | `main-bf16` + `--mamba-ssm-dtype bfloat16` (GDN state in BF16) | 769 s | 36.14 GB, 592128 slots, bfloat16 | 0.935 (n=200) |
+| e3-mixed | 7f9340825 | `main-bf16` + `--enable-mixed-batch` | 754 s | 37.04 GB, 606720 slots, bfloat16 | - |
 
 Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 
@@ -31,6 +35,17 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
   ~0.79 s, about the same rate. The TTFT gap is most likely the scheduler favouring decodes over new
   prefills (lower TPOT, same throughput), not a smaller prefill round; the `4d5ed6d0` scheduler is not on
   this branch to compare.
+
+- E1-E3 (`../opt-plan.md` §4) change one flag each against `main-bf16`, with `unique` and `long` at c=1 and 64:
+  - FP8 KV doubles the slots (1.92x) and keeps GSM8K (0.935); `unique` c=64 TPOT 544 -> 494 ms, `long` c=64
+    1762 -> 1503 ms, throughput +4% / +12%.
+  - BF16 GDN state: `unique` c=64 TPOT 544 -> 468 ms and 87.5 -> 95.7 tok/s (+9%), close to the 44 ms per step
+    the E0 profile predicts; GSM8K 0.935.
+  - Mixed batch moves the wait from TTFT to TPOT without changing throughput: `long` c=64 TTFT p50
+    137 -> 29 s, TPOT p50 1762 -> 2621 ms, 21.5 -> 22.5 tok/s. Prefill is compute-bound and the GPU is never
+    idle (E0), so running prefill inside decode steps only reorders the same work.
+  - `long` c=64 TPOT varies by ~200 ms between runs (E2 gains 200 ms there without touching the KV, and
+    `fp8-kv` lost 109 ms to `baseline-bf16`); read the `long` c=64 differences above as approximate.
 
 ## baseline-bf16
 
@@ -108,3 +123,36 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 | unique | 4 | 15.6 | 2.98 s | 232 ms | 246 ms |
 | unique | 16 | 47.4 | 6.67 s | 278 ms | 318 ms |
 | unique | 64 | 87.5 | 28.24 s | 544 ms | 733 ms |
+
+## e0-base-gsm8k
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| unique | 1 | 4.3 | 1.01 s | 226 ms | 226 ms |
+
+## e1-fp8kv
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| long | 1 | 3.8 | 4.62 s | 227 ms | 228 ms |
+| long | 64 | 24.0 | 149.62 s | 1503 ms | 2620 ms |
+| unique | 1 | 4.3 | 1.02 s | 226 ms | 226 ms |
+| unique | 64 | 90.6 | 28.11 s | 494 ms | 686 ms |
+
+## e2-bf16state
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| long | 1 | 3.8 | 4.69 s | 227 ms | 228 ms |
+| long | 64 | 23.2 | 154.71 s | 1562 ms | 2713 ms |
+| unique | 1 | 4.3 | 1.00 s | 226 ms | 226 ms |
+| unique | 64 | 95.7 | 27.37 s | 468 ms | 641 ms |
+
+## e3-mixed
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| long | 1 | 3.8 | 4.70 s | 228 ms | 228 ms |
+| long | 64 | 22.5 | 28.83 s | 2621 ms | 2780 ms |
+| unique | 1 | 4.3 | 1.01 s | 226 ms | 226 ms |
+| unique | 64 | 87.4 | 18.05 s | 590 ms | 717 ms |

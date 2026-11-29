@@ -126,3 +126,39 @@ GEMM 已在上限，prefill 只能靠 FP8 / FP4 GEMM（H1 / H6）；非 GEMM 的
 | H5 FP8 KV | long c=64 −50 ms 量級 | 1K ctx −11 ms（小）；6K ctx 約 −60 ms |
 
 H1 + H3 + H5 疊加後，c=64 的 decode step 估計約 125 + 44 + 12 ≈ **180 ms，是現在的一半**；再加上 H4 拿掉 prefill 等待，TPOT 接近這個數字。
+
+## 4. E1–E3 結果（rev 7f9340825，2026-11-30）
+
+每組只比 `main-bf16` 多一個 flag；短版 bench（`unique` / `long` × c=1 / 64）。同一份 flag 重跑的 GSM8K 基準是 **0.925**（`e0-base-gsm8k`）。
+
+| | main-bf16 | E1 FP8 KV | E2 BF16 state | E3 mixed batch |
+|---|---|---|---|---|
+| KV slots | 554,496（同 flag 重跑 612,864） | **1,176,576（1.92x）** | 592,128 | 606,720 |
+| c=1 TPOT | 224 ms | 226 ms | 226 ms | 226 ms |
+| unique c=64 tok/s | 87.5 | 90.6（+4%） | **95.7（+9%）** | 87.4 |
+| unique c=64 TPOT p50 | 544 ms | 494 ms | **468 ms** | 590 ms |
+| unique c=64 TTFT p50 | 28.2 s | 28.1 s | 27.4 s | **18.1 s** |
+| long c=64 tok/s | 21.5 | **24.0（+12%）** | 23.2 | 22.5 |
+| long c=64 TPOT p50 | 1762 ms | **1503 ms** | 1562 ms | 2621 ms |
+| long c=64 TTFT p50 | 136.9 s | 149.6 s | 154.7 s | **28.8 s** |
+| GSM8K（n=200） | 0.925 | 0.935 | 0.935 | 未測（不改數值） |
+
+判定：
+
+| 實驗 | 判準 | 結果 |
+|---|---|---|
+| E1 FP8 KV | slots ≥ 1.9x；long c=64 TPOT 下降；GSM8K 不掉 | **過**（1.92x；−259 ms；+1 pt） |
+| E2 BF16 state | unique c=64 TPOT −25 ms 以上；GSM8K 掉 ≤ 1 pt | **過**（−76 ms；+1 pt） |
+| E3 mixed batch | long c=64 TPOT p50 < 900 ms，throughput 不降 | **不過**（TPOT 變成 2621 ms；throughput 持平） |
+
+解讀：
+
+- **H5 成立，但幅度要打折**。E2 沒動 KV，long c=64 TPOT 也少了 200 ms；舊版的 `fp8-kv` 對 `baseline-bf16` 反而多了 109 ms。所以 long c=64 的 TPOT 每次重跑會差約 200 ms，E1 的 −259 ms 裡只有一部分是 FP8 KV 的功勞。slots 加倍是確定的，但這組 bench（64 × 6K ≈ 40 萬 token）用不到那麼多 slots，所以要更長的 context 或更高的併發才看得出差別。
+- **H3 成立**：unique c=64 TPOT 少了 76 ms，E0 預測是 44 ms，方向一致，多出來的部分在噪音範圍內。GSM8K 沒有掉。
+- **H4 不成立**。mixed batch 不會讓 prefill 變便宜，只是把 prefill 的 token 塞進每一個 decode step。E0 已經量到 GPU 閒置 0%，所以「decode 等 prefill」那 ~180 ms 不是空轉，而是 GPU 在做 prefill。換了順序，總工作量不變：throughput 持平，TTFT 大幅變好（long 137 → 29 s），TPOT 變差。結論是 mixed batch 是 TTFT 和 TPOT 之間的取捨開關，不是加速；要縮短那段等待，只能讓 prefill 本身變快（H1 FP8 GEMM）。
+- 預設保留：FP8 KV + BF16 state（E7 疊加時一起開）；mixed batch 預設關，需要 TTFT SLO 的部署再開。
+
+下一步：
+
+1. **E4 FP8 權重**（最大單項效益：c=1 和 prefill 都直接受益）。本地先確認 sm_121 上 FP8 blockscale GEMM 選到哪個 kernel、以及 plugin 的接線，再上 GB10 下載 checkpoint 量測。
+2. 下一次上 GB10 時，順便把 E1 + E2 疊加起來跑一次，同時重跑一次 `main-bf16` 的 c=64，量出同一時段的噪音。

@@ -1,0 +1,23 @@
+{
+  "label": "e0-base-gsm8k",
+  "rev": "7f9340825",
+  "serve_args": "--trust-remote-code --attention-backend triton --moe-backend triton --chunked-prefill-size 8192 --max-model-len 8192 --max-num-seqs 64 --disable-kvstore --retraction-snapshot-ratio 0 --reasoning-parser qwen3 --tool-call-parser qwen_xml ",
+  "ready_s": 754,
+  "kv_cache_gb": 37.42,
+  "kv_cache_slots": 612864,
+  "kv_cache_dtype": "torch.bfloat16",
+  "bench": [
+    {
+      "shape": "unique",
+      "concurrency": 1,
+      "completed": 8,
+      "output_tok_s": 4.31170437192704,
+      "ttft_p50_ms": 1008.6476225405931,
+      "ttft_p99_ms": 1428.831603260478,
+      "tpot_p50_ms": 226.01978838999247,
+      "tpot_p99_ms": 226.04514490969765
+    }
+  ],
+  "gsm8k": 0.925,
+  "gsm8k_n": 200
+}
