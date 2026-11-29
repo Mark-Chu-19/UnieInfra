@@ -237,7 +237,9 @@ cmd_restore() {
 wait_ready() {
   local deadline=$((SECONDS + 3600))
   while ((SECONDS < deadline)); do
-    if curl -sf "http://127.0.0.1:$PORT/v1/models" >/dev/null; then return 0; fi
+    # /readiness, as the CI model tests use: the gateway in front of the engine
+    # answers /v1/models before the engine has loaded the model.
+    if curl -sf "http://127.0.0.1:$PORT/readiness" >/dev/null; then return 0; fi
     if ! docker exec "$CTR" bash -c '[ ! -f /logs/serve.pid ] || kill -0 "$(cat /logs/serve.pid)"' 2>/dev/null; then
       tail -50 "$LOGDIR/serve.log"
       die "server exited before becoming ready (log: $LOGDIR/serve.log)"
