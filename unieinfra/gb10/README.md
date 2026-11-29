@@ -53,7 +53,7 @@ one temperature-0 question twice with thinking off, then load-tests the server w
 vLLM image already on the box) at concurrency 1/4/16/64 on two shapes: unique
 1024-token prompts, and a shared 1024-token prefix plus 256 new tokens.
 
-Knobs: `GB10_MODEL_REPO`, `GB10_SERVE_ARGS`, `GB10_MEM_UTIL` (default 0.6),
+Knobs: `GB10_MODEL_REPO`, `GB10_SERVE_ARGS`, `GB10_MEM_UTIL` (default 0.82),
 `GB10_CONCURRENCY`, `GB10_BENCH_MIN_PROMPTS`, `GB10_PORT`, `GB10_SERVICE`,
 `GB10_CHECK_MEM_GB`, `GB10_GUARD_MB`, `GB10_BENCH_IMAGE`.
 

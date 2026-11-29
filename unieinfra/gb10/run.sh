@@ -27,7 +27,7 @@
 # cloudflared tunnel that would publish anything on the service's port.
 set -euo pipefail
 
-SERVICE="${GB10_SERVICE:-DeepSeek-V4-Flash-Vision-Exp-EXL3}"
+SERVICE="${GB10_SERVICE:-DeepSeek-V4-Flash-Vision-Exp}"
 WORK="${GB10_WORK:-$HOME/unieinfra-main}"
 MODEL_REPO="${GB10_MODEL_REPO:-Qwen/Qwen3.8-27B}"
 # Not ~/models: on the GB10 that directory is root-owned, so the host user
@@ -42,10 +42,11 @@ IMAGE="unieinfra:gb10-dev"
 CTR="unieinfra-dev-test"
 INSTALL_CTR="unieinfra-dev-install"
 PORT="${GB10_PORT:-18080}"
-# Fraction of the unified 128 GB the engine may plan for. Lower than the 0.88
-# used on discrete cards: here the same pool also backs the host processes and
-# the page cache the weights are read through.
-MEM_UTIL="${GB10_MEM_UTIL:-0.6}"
+# Fraction of the unified 128 GB the engine may plan for. The KV cache gets
+# what is free after the weights, less (1 - MEM_UTIL) of the total and the
+# CUDA-graph reserve: with the 52 GB BF16 checkpoint, 0.82 leaves ~36 GB for the
+# cache and ~22 GB for the host processes; 0.6 left under 9 GB.
+MEM_UTIL="${GB10_MEM_UTIL:-0.82}"
 CONCURRENCY="${GB10_CONCURRENCY:-1 4 16 64}"
 # Prompts per benchmark point: 4 per concurrent slot, at least this many. A
 # 27B dense decode is ~5 tok/s per stream here, so c=1 sets the run time.
