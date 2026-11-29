@@ -41,7 +41,7 @@ TS 已能在 GB10 上服務 Qwen3.8-27B（level 1 21/21、level 2 全過，`resu
 |---|---|---|---|---|---|
 | H1 | FP8 權重讓 decode byte 減半、prefill 算力加倍 | `Qwen/Qwen3.8-27B-FP8`（官方，block 128×128，30.9 GB） | c=1 TPOT 224 → ~120 ms（~8 tok/s）；prefill ~1,440 → ≥ 2,200 tok/s | 高 | FP8 blockscale GEMM 在 sm_121 選到哪個 kernel、tile 是否超過 101 KB smem |
 | H2 | 原生 MTP head 推測解碼讓每步吐 >1 token | `--speculative-algorithm MTP`（模型自帶 `mtp_num_hidden_layers: 1`） | c=1 每步接受 ~2–2.5 token → 單流 ×2 左右；c=64 效益小 | 中 | MTP / verify 在 Triton + sm_121 路徑能不能跑；接受率未知 |
-| H3 | GDN state 存 BF16 讓高併發 decode 少搬一半 state | `--mamba-ssm-dtype bfloat16` | unique c=64 TPOT −35 ~ −45 ms；c=1 幾乎不變 | 中高 | 精度：GSM8K 掉分 |
+| H3 | GDN state 存 BF16 讓高併發 decode 少搬一半 state | `--mamba-ssm-dtype bfloat16` | unique c=64 TPOT −35 ~ −45 ms；c=1 幾乎不變（E0：−44 ms） | 高（E0） | 精度：GSM8K 掉分 |
 | H4 | prefill 與 decode 同輪，消除 decode 等 prefill 的停頓 | `--enable-mixed-batch` | long c=64 TPOT 1762 → < 900 ms；unique c=64 TPOT 544 → < 450 ms；TTFT 可能變好或變差 | 中 | 每輪變長、TTFT p99 惡化；與 prefill graph 的互動 |
 | H5 | FP8 KV 讓 KV 讀量減半、slots 加倍 | `--kv-cache-dtype fp8_e4m3` | long c=64 TPOT −50 ms 量級；slots ×2；舊版實測 throughput +0–7% | 高 | 低；舊版已驗證，main 上要重測 |
 | H6 | NVFP4 權重再把 byte 減半 | `nvidia/Qwen3.8-27B-NVFP4-QAD`（19.9 GB） | c=1 TPOT ~75–85 ms（~12 tok/s） | 低中 | sm_121 的 FP4 kernel / PTX 支援；放在 H1 之後 |
@@ -73,3 +73,56 @@ TS 已能在 GB10 上服務 Qwen3.8-27B（level 1 21/21、level 2 全過，`resu
 
 建議順序：**E0 → E1 → E2 → E3**（只改 flag，便宜，順便校正 §0.1 的模型）→ **E4**（最大單項效益）→ **E5** → E7；E6 視 E4 結果。
 E1–E3 不改程式碼，一個 GB10 時段（約 3 小時）可以跑完；E4 需要先在本地做接線與測試。
+
+## 3. E0 結果（nsys，rev ef3f2c27e，2026-11-30）
+
+做法：`nsys launch --cuda-graph-trace=node` 起 `ts serve`，用 `nsys start/stop` 按時間錄
+（`ts serve` 的 gateway 不轉送 `/start_profile`：`start_profile is not supported over ZMQ`）。
+bench 一次送滿 c 個、輸出等長，所以 c=64 是「一波 prefill、一波 decode」交替；decode 段在該波 prefill 結束後才錄。
+
+### 3.1 decode 每一步
+
+| | c=1 | c=64（unique 1K ctx，無 prefill 夾雜） |
+|---|---|---|
+| step 時間 | 226 ms | 362 ms |
+| 權重 GEMM / GEMV | 98.5%（~223 ms） | 68%（~247 ms） |
+| GDN decode（state 讀寫） | 0.6% | 24%（~88 ms） |
+| full attention（KV 讀取） | 0.3% | 6%（~23 ms） |
+| norm / sampling / 其他 | 0.6% | 1.4% |
+| GPU 閒置 | 0% | 0% |
+
+每個 kernel 都貼著頻寬上限（273 GB/s × 85%）：
+
+- gate_up GEMM 1.69 ms（上限 1.54）、down GEMM 0.85 ms（上限 0.77）。
+- GDN decode 每層 1.79 ms（state 讀 + 寫上限 1.74）。
+- attention 每層 1.31 ms（KV 上限 1.30）。
+
+結論：
+
+- **§0.1 的拆解成立**：GDN state 估 83 ms、實測 88 ms；KV 估 19 ms、實測 23 ms。
+- **kernel 本身沒有可調的空間**，GPU 沒有閒置、每個 kernel 都在頻寬上限。只能從「少搬 byte」和「不讓 decode 等」下手。
+- unique c=64 的 TPOT p50 544 ms 減去純 decode 362 ms，約 **180 ms（三分之一）是 decode 等 prefill**，即 H4 的空間。
+
+### 3.2 prefill（一個 8192-token forward，約 5.7 s）
+
+| 項目 | 比例 |
+|---|---|
+| GEMM | 76%（約 100 TFLOPS，已到 BF16 上限） |
+| full attention（`_fwd_kernel`） | 9% |
+| norm | 4.4% |
+| `act_and_mul` | 4.2% |
+| `_zero_page_fields_kernel` | 3.4%（每次 50 ms） |
+| GDN chunk prefill | 5% |
+
+GEMM 已在上限，prefill 只能靠 FP8 / FP4 GEMM（H1 / H6）；非 GEMM 的 24% 是之後的次要目標。
+
+### 3.3 對假設的修正
+
+| # | 原預期 | E0 之後的預期（unique c=64 decode step 362 ms 為基準） |
+|---|---|---|
+| H1 FP8 權重 | c=1 TPOT ~120 ms | 不變；c=64 GEMM 247 → ~125 ms，step 362 → ~240 ms |
+| H3 BF16 state | c=64 TPOT −35 ~ −45 ms | **−44 ms**（GDN 88 → 44），把握提高為「高」 |
+| H4 mixed batch | long c=64 TPOT < 900 ms | 另加：unique c=64 TPOT 544 → 接近 362 ms（拿回 ~180 ms 的等待） |
+| H5 FP8 KV | long c=64 −50 ms 量級 | 1K ctx −11 ms（小）；6K ctx 約 −60 ms |
+
+H1 + H3 + H5 疊加後，c=64 的 decode step 估計約 125 + 44 + 12 ≈ **180 ms，是現在的一半**；再加上 H4 拿掉 prefill 等待，TPOT 接近這個數字。
