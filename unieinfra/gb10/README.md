@@ -78,6 +78,9 @@ through it while the service is down.
 
 - `plan.md` -- the research plan for beating vLLM on GB10: roofline, measured
   baseline, work packages, milestones, open questions.
+- `opt-plan.md` -- the next round of optimization experiments for Qwen3.8-27B:
+  bottleneck breakdown of the current baseline, hypotheses with expected numbers,
+  and the experiments that test them.
 - `kernel_zoo.md` -- pitfalls hit on sm_12x and unified memory (symptom, root
   cause, fix, how to catch it) and optimization candidates.
 - `results/` -- `metrics.json` summaries of every level 2 run, with a README

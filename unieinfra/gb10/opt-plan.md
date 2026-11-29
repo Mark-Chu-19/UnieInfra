@@ -1,0 +1,75 @@
+# Qwen3.8-27B on GB10：優化實驗計畫
+
+TS 已能在 GB10 上服務 Qwen3.8-27B（level 1 21/21、level 2 全過，`results/main-bf16/`）。
+這份文件列出接下來最可能有效的優化，每項都寫成**可以被實驗推翻的假設**：
+依據、預期數字、怎麼量、怎樣算過。先寫下預期，再跑實驗對答案。
+長期的研究方向與工作包在 `plan.md`（WP 編號沿用），這裡只管「下一輪要跑的實驗」。
+
+## 0. 基準與瓶頸拆解
+
+基準：`main-bf16`（rev ef3f2c27e，BF16 權重、BF16 KV、util 0.82，KV 33.9 GB / 554,496 slots）。
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 |
+|---|---|---|---|---|
+| unique 1024/128 | 1 | 4.3 | 1.02 s | 224 ms |
+| unique 1024/128 | 64 | 87.5 | 28.2 s | 544 ms |
+| shared 1024+256/128 | 64 | 141.8 | 10.3 s | 388 ms |
+| long 6144/128 | 64 | 21.5 | 137 s | 1762 ms |
+
+### 0.1 decode 每一步讀多少 byte（估算，E0 要驗證）
+
+模型：64 層 = 48 層 GDN（linear attention）+ 16 層 full attention（4 KV heads × head_dim 256），vocab 248,320（lm_head 不共用）。
+
+| 項目 | 每步讀寫量 | 273 GB/s × 85% 下的時間 |
+|---|---|---|
+| 權重（BF16） | ~52 GB（含 lm_head 2.5 GB） | ~225 ms（c=1 實測 224 ms，吻合） |
+| GDN 遞迴 state（FP32） | 每個 request 48 層 × 48 heads × 128 × 128 × 4 B = 151 MB，讀 + 寫；c=64 → ~19 GB | ~83 ms |
+| KV cache（BF16） | 每 token 16 層 × 2 × 4 × 256 × 2 B = 64 KB；unique c=64（~1.1K ctx）~4.5 GB；long c=64（~6.2K ctx）~25 GB | ~19 ms / ~110 ms |
+
+- **c=1**：權重就佔滿 225 ms，**只有「少搬 byte」（量化）或「每步多吐 token」（推測解碼）能讓它變快**。
+- **unique c=64**：TPOT 544 ms ≈ 權重 225 + GDN state ~83 + KV ~19，剩下 ~200 ms 推測是 prefill 輪次夾在 decode 中間（`enable_mixed_batch` 關閉）。
+- **long c=64**：TPOT 1762 ms，舊的 `prefill-proof` 實驗已證實同樣 decode 量沒有 prefill 干擾時只要 435 ms → **主因是 prefill 打斷 decode**，其次是 KV（~110 ms）。
+
+### 0.2 prefill
+
+- 剛啟動的 server 一次收到 64 個 1024-token prompt 時，每輪塞滿 8192 tokens，每輪約 5.7 s → ~1,440 tok/s、~78 TFLOPS，接近 BF16 上限（約 100 TFLOPS）。
+- **prefill 被算力綁住**，要更快只能換到 FP8 / FP4 tensor core。
+
+## 1. 假設清單（依預期效益 × 把握度排序）
+
+| # | 假設 | 改什麼 | 預期 | 把握 | 主要風險 |
+|---|---|---|---|---|---|
+| H1 | FP8 權重讓 decode byte 減半、prefill 算力加倍 | `Qwen/Qwen3.8-27B-FP8`（官方，block 128×128，30.9 GB） | c=1 TPOT 224 → ~120 ms（~8 tok/s）；prefill ~1,440 → ≥ 2,200 tok/s | 高 | FP8 blockscale GEMM 在 sm_121 選到哪個 kernel、tile 是否超過 101 KB smem |
+| H2 | 原生 MTP head 推測解碼讓每步吐 >1 token | `--speculative-algorithm MTP`（模型自帶 `mtp_num_hidden_layers: 1`） | c=1 每步接受 ~2–2.5 token → 單流 ×2 左右；c=64 效益小 | 中 | MTP / verify 在 Triton + sm_121 路徑能不能跑；接受率未知 |
+| H3 | GDN state 存 BF16 讓高併發 decode 少搬一半 state | `--mamba-ssm-dtype bfloat16` | unique c=64 TPOT −35 ~ −45 ms；c=1 幾乎不變 | 中高 | 精度：GSM8K 掉分 |
+| H4 | prefill 與 decode 同輪，消除 decode 等 prefill 的停頓 | `--enable-mixed-batch` | long c=64 TPOT 1762 → < 900 ms；unique c=64 TPOT 544 → < 450 ms；TTFT 可能變好或變差 | 中 | 每輪變長、TTFT p99 惡化；與 prefill graph 的互動 |
+| H5 | FP8 KV 讓 KV 讀量減半、slots 加倍 | `--kv-cache-dtype fp8_e4m3` | long c=64 TPOT −50 ms 量級；slots ×2；舊版實測 throughput +0–7% | 高 | 低；舊版已驗證，main 上要重測 |
+| H6 | NVFP4 權重再把 byte 減半 | `nvidia/Qwen3.8-27B-NVFP4-QAD`（19.9 GB） | c=1 TPOT ~75–85 ms（~12 tok/s） | 低中 | sm_121 的 FP4 kernel / PTX 支援；放在 H1 之後 |
+
+組合目標（H1 + H2 + H3 + H4 + H5 全部成立時）：c=1 單流 ≥ 15 tok/s，unique c=64 throughput ≥ 1.8x 基準，GSM8K ≥ 0.90。
+
+不在這一輪的：啟動時間 769 s（WP8，零拷貝載入，影響開發效率但不影響 throughput）、共用前綴只讀一次（WP6，要先有 H4）、tree speculation（WP3 後段）。
+
+## 2. 實驗
+
+規則：
+
+- **一次只改一個變數**，其他 serve 參數與 `main-bf16` 相同；疊加只在單項都量過之後做（E7）。
+- 同一個 `run.sh window`、同一個 `vllm bench serve`；結果進 `results/<label>/metrics.json` 與 `results/README.md`。
+- 改權重、量化或 state dtype 的實驗都要跑 GSM8K（`GB10_EVAL_LIMIT=200`），門檻 ≥ 0.90，且比基準掉 ≤ 1 pt。
+- 篩選用短版 bench（`GB10_CONCURRENCY="1 64"`、`GB10_BENCH_SHAPES="unique long"`，約 40 分鐘）；通過的再跑完整版。
+- 每次在 GB10 上跑之前，先確認沒有其他人的 GPU process（GB10 是共用機）。
+
+| 實驗 | 驗證 | 做法 | 判準（過 / 不過） | GB10 時間 |
+|---|---|---|---|---|
+| E0 profile | §0.1 的拆解 | 對 c=1 與 unique c=64 各錄一段 decode（torch profiler 或 nsys），拆出 GEMM / GDN / attention / 其他，以及 prefill 輪次佔比 | 各項與估算差 < 30% 就照計畫走；差很多就先改計畫 | ~30 分 |
+| E1 FP8 KV | H5 | `--kv-cache-dtype fp8_e4m3` + 短版 bench + GSM8K | slots ≥ 1.9x；long c=64 TPOT 下降；GSM8K 不掉 | ~1 小時 |
+| E2 BF16 state | H3 | `--mamba-ssm-dtype bfloat16` + 短版 bench + GSM8K | unique c=64 TPOT −25 ms 以上；GSM8K 掉 ≤ 1 pt | ~1 小時 |
+| E3 mixed batch | H4 | `--enable-mixed-batch` + 短版 bench | long c=64 TPOT p50 < 900 ms，throughput 不降 | ~40 分 |
+| E4 FP8 權重 | H1 | 本地先確認 kernel 選擇與 plugin `unieinfra_mm_fp8_blockscale_sm120` 的接線；GB10 下載 FP8 checkpoint，microbench GEMM（M = 1/16/64/1024），再跑完整 bench + GSM8K | c=1 TPOT ≤ 130 ms；prefill ≥ 2,000 tok/s；GSM8K 掉 ≤ 1 pt | 下載 + ~2 小時 |
+| E5 MTP | H2 | `--speculative-algorithm MTP`，num-steps 1 / 2 / 3 各量 c=1、c=4；記錄接受長度 | c=1 tok/s ≥ 1.6x 同權重基準 | ~1.5 小時 |
+| E6 NVFP4 | H6 | 先確認 sm_121 上的 FP4 GEMM 路徑；能跑才下載量測 | c=1 TPOT ≤ 90 ms；GSM8K 掉 ≤ 1.5 pt | 視 kernel 狀況 |
+| E7 疊加 | 組合目標 | E1–E5 中過關的全部打開，跑完整 bench + GSM8K | §1 的組合目標 | ~2 小時 |
+
+建議順序：**E0 → E1 → E2 → E3**（只改 flag，便宜，順便校正 §0.1 的模型）→ **E4**（最大單項效益）→ **E5** → E7；E6 視 E4 結果。
+E1–E3 不改程式碼，一個 GB10 時段（約 3 小時）可以跑完；E4 需要先在本地做接線與測試。
