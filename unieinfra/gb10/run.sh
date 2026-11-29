@@ -71,7 +71,11 @@ LABEL="${GB10_LABEL:-run}"
 # - `--disable-kvstore --retraction-snapshot-ratio 0`: both host tiers are on by
 #   default and sized off the device cache (103 GB for Qwen3.8-27B), but on GB10
 #   host memory is the same memory the device cache already holds.
-SERVE_ARGS="${GB10_SERVE_ARGS:---trust-remote-code --attention-backend triton --moe-backend triton --chunked-prefill-size 8192 --max-model-len 8192 --max-num-seqs 64 --disable-kvstore --retraction-snapshot-ratio 0}"
+# - `--reasoning-parser qwen3 --tool-call-parser qwen_xml`: without named
+#   parsers the gateway reads the checkpoint's response_template, whose
+#   look-ahead patterns its regex engine rejects, so every chat request gets
+#   HTTP 400 invalid_parser_configuration (as serve_smg.py notes for Gemma 4).
+SERVE_ARGS="${GB10_SERVE_ARGS:---trust-remote-code --attention-backend triton --moe-backend triton --chunked-prefill-size 8192 --max-model-len 8192 --max-num-seqs 64 --disable-kvstore --retraction-snapshot-ratio 0 --reasoning-parser qwen3 --tool-call-parser qwen_xml}"
 # `check` only: container memory cap, and the host MemAvailable floor below
 # which the watchdog kills the test.
 CHECK_MEM_GB="${GB10_CHECK_MEM_GB:-5}"
@@ -250,12 +254,15 @@ wait_ready() {
 }
 
 chat() {
-  curl -sf "http://127.0.0.1:$PORT/v1/chat/completions" \
+  local body
+  # The gateway explains a rejected request in the body; show it.
+  body="$(curl -sS --fail-with-body "http://127.0.0.1:$PORT/v1/chat/completions" \
     -H 'Content-Type: application/json' \
     -d "{\"model\": \"$1\", \"temperature\": 0, \"max_tokens\": 256,
          \"chat_template_kwargs\": {\"enable_thinking\": false},
-         \"messages\": [{\"role\": \"user\", \"content\": \"$2\"}]}" |
-    python3 -c 'import sys, json; m = json.load(sys.stdin)["choices"][0]["message"]; print(m.get("content") or "[reasoning] " + str(m.get("reasoning_content")))'
+         \"messages\": [{\"role\": \"user\", \"content\": \"$2\"}]}")" ||
+    { echo "chat request failed: $body" >&2; return 1; }
+  python3 -c 'import sys, json; m = json.load(sys.stdin)["choices"][0]["message"]; print(m.get("content") or "[reasoning] " + str(m.get("reasoning_content")))' <<<"$body"
 }
 
 # One `vllm bench serve` run against the test server. The client needs the GPU
