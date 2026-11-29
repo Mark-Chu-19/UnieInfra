@@ -3,9 +3,9 @@
 Summaries copied from the GB10 logs (`~/unieinfra-main/logs/<run>/metrics.json`). Full per-request
 JSON from `vllm bench serve` stays on the box. Shapes: `unique` 1024 in / 128 out, `shared` 1024-token
 shared prefix + 256 new / 128 out, `long` 6144 in / 128 out, `longshared` 6144-token shared prefix + 256 new.
-`util` is `--gpu-memory-utilization 0.6`; the other serve flags are in each `metrics.json`.
-`rev` is the commit each run was measured at. All four predate the 2026-10-22 and 2026-11-22 rebases,
-so those hashes are not on the current branch.
+`util` is `--gpu-memory-utilization 0.6` except for `main-bf16` (0.82, see below); the other serve flags are in
+each `metrics.json`. `rev` is the commit each run was measured at. All runs but `main-bf16` predate the
+2026-10-22 and 2026-11-22 rebases, so those hashes are not on the current branch.
 
 | run | rev | what it tests | ready | KV | GSM8K |
 |---|---|---|---|---|---|
@@ -13,6 +13,7 @@ so those hashes are not on the current branch.
 | fp8-kv | 4d5ed6d0 | FP8 KV (`--kv-cache-dtype fp8_e4m3`), no plugin | 497 s | 36.66 GB, 1201152 slots, float8_e4m3fn | 0.970 (n=200) |
 | plugin-fp8kv | cf5d6b15 | FP8 KV, plugin installed (inert for attention: `--attention-backend triton` locks the solution, kernel_zoo C4) | 497 s | 36.84 GB, 1207296 slots, float8_e4m3fn | 0.965 (n=200) |
 | prefill-proof | 07696f3d | FP8 KV; `long` vs `longshared`: same 6144-token decode context, with and without its prefill | 497 s | 36.66 GB, 1201152 slots, float8_e4m3fn | - |
+| main-bf16 | 7f9340825 | BF16 KV on the rebased branch (smg gateway in front, util 0.82), plugin installed | 769 s | 33.86 GB, 554496 slots, bfloat16 | - |
 
 Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 
@@ -21,6 +22,15 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 - The plugin changed nothing here because `--attention-backend triton` keeps its FlashInfer decode from being selected.
 - `prefill-proof`: at c=64 the same 6144-token decode context runs at TPOT 435 ms without its prefill and 1998 ms with it;
   the prefill stalls (`enable_mixed_batch` off) are ~80% of the long-prompt TPOT, not the KV reads.
+- `main-bf16`: the engine now sizes the KV cache as the free memory after the weights less (1 - util) of the
+  total, so util 0.6 left 8.8 GB (170496 slots) and c=64 queued; 0.82 restores ~34 GB. Decode matches
+  `baseline-bf16` (c=1 TPOT 224-226 ms) and `shared` c=64 is 16% faster. `unique` c=64 keeps the throughput
+  (87.5 vs 90.0 tok/s) with TTFT 1.8x and TPOT 0.9x. Prefill is compute-bound: a fresh server given 64
+  1024-token prompts at once fills every round with 8 of them (8192 tokens, ~5.7 s, ~1440 tok/s, ~78 TFLOPS),
+  so the burst takes ~45 s to prefill; later rounds that see prompts arrive one at a time run 1024 tokens in
+  ~0.79 s, about the same rate. The TTFT gap is most likely the scheduler favouring decodes over new
+  prefills (lower TPOT, same throughput), not a smaller prefill round; the `4d5ed6d0` scheduler is not on
+  this branch to compare.
 
 ## baseline-bf16
 
@@ -81,3 +91,20 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 | long | 64 | 24.5 | 78.01 s | 1998 ms | 2581 ms |
 | longshared | 16 | 46.5 | 4.70 s | 263 ms | 423 ms |
 | longshared | 64 | 115.9 | 10.01 s | 435 ms | 501 ms |
+
+## main-bf16
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| long | 1 | 3.8 | 4.72 s | 226 ms | 226 ms |
+| long | 4 | 9.3 | 17.11 s | 304 ms | 432 ms |
+| long | 16 | 16.9 | 46.66 s | 584 ms | 901 ms |
+| long | 64 | 21.5 | 136.87 s | 1762 ms | 2841 ms |
+| shared | 1 | 4.4 | 0.54 s | 225 ms | 225 ms |
+| shared | 4 | 16.1 | 1.11 s | 241 ms | 246 ms |
+| shared | 16 | 55.7 | 3.26 s | 256 ms | 287 ms |
+| shared | 64 | 141.8 | 10.34 s | 388 ms | 406 ms |
+| unique | 1 | 4.3 | 1.02 s | 224 ms | 224 ms |
+| unique | 4 | 15.6 | 2.98 s | 232 ms | 246 ms |
+| unique | 16 | 47.4 | 6.67 s | 278 ms | 318 ms |
+| unique | 64 | 87.5 | 28.24 s | 544 ms | 733 ms |
