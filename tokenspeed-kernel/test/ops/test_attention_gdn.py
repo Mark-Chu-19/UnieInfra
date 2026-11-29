@@ -2081,7 +2081,8 @@ def test_gdn_tree_verify_compiles_once_across_batch_sizes(device: str, require):
             **replay,
         )
 
-    # V tile tiers: half width at a few requests, full up to one program per SM, wider past it.
+    # V tile tiers: half width at a few requests (a count that grows with the SMs,
+    # so warm it at one), full up to one program per SM, wider past it.
     full_batch = current_platform().sm_count // num_v_heads
     for T, rows, payload in (
         (14, False, False),
@@ -2089,7 +2090,7 @@ def test_gdn_tree_verify_compiles_once_across_batch_sizes(device: str, require):
         (24, False, False),
         (14, True, False),
     ):
-        for batch in (4, full_batch, full_batch + 1):
+        for batch in (1, full_batch, full_batch + 1):
             run(batch, T, rows, payload)
         with assert_no_triton_compile(
             _gdn_tree_verify_chunked_kernel, _fused_gdn_decode_update_kernel

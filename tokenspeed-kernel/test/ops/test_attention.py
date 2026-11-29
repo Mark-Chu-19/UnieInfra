@@ -1054,10 +1054,17 @@ def test_triton_mha_decode_returns_lse_at_every_batch_size(
     check([1000, 1])
     check([100])
     # The single-row kernels take the most key splits as a compile-time
-    # constant that falls with the batch (``decode_max_kv_splits``: the grid
-    # aims at a fixed number of waves), so a batch that fills the GPU is
-    # another specialization, warmed here like the small ones above.
-    check([int(n) for n in torch.randint(1, 900, (512,))])
+    # constant: a power of two that falls with the batch (``decode_max_kv_splits``:
+    # the grid aims at a fixed number of waves), so each value is one
+    # specialization. Which batches reach which value depends on the SM count:
+    # warm one batch per value the batches below can reach.
+    q_rows = torch.empty(600, num_q_heads, head_dim, device=device)
+    warmed_splits = set()
+    for batch in range(1, q_rows.shape[0] + 1):
+        splits, _, _ = decode._resolve_kv_splits(q_rows[:batch], num_kv_heads)
+        if splits not in warmed_splits:
+            warmed_splits.add(splits)
+            check([int(n) for n in torch.randint(1, 900, (batch,))])
     kernels = (
         decode._fwd_kernel_stage1,
         decode._fwd_grouped_kernel_stage1,
