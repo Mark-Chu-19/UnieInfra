@@ -1,0 +1,133 @@
+{
+  "label": "e7-stack",
+  "rev": "8079924ea",
+  "serve_args": "--trust-remote-code --attention-backend triton --moe-backend triton --chunked-prefill-size 2048 --max-model-len 8192 --max-num-seqs 64 --disable-kvstore --retraction-snapshot-ratio 0 --reasoning-parser qwen3 --tool-call-parser qwen_xml --kv-cache-dtype fp8_e4m3 --mamba-ssm-dtype bfloat16 --speculative-algorithm MTP --speculative-num-steps 3 --speculative-draft-lm-head-quantization fp8",
+  "ready_s": 316,
+  "kv_cache_gb": 53.29,
+  "kv_cache_slots": 1641984,
+  "kv_cache_dtype": "torch.float8_e4m3fn",
+  "bench": [
+    {
+      "shape": "long",
+      "concurrency": 1,
+      "completed": 8,
+      "output_tok_s": 10.208851040881717,
+      "ttft_p50_ms": 3351.1647135019302,
+      "ttft_p99_ms": 3357.4465455510654,
+      "tpot_p50_ms": 64.80260758283072,
+      "tpot_p99_ms": 128.61935476106075
+    },
+    {
+      "shape": "long",
+      "concurrency": 16,
+      "completed": 64,
+      "output_tok_s": 31.562575793353805,
+      "ttft_p50_ms": 6597.890568547882,
+      "ttft_p99_ms": 51133.41253169113,
+      "tpot_p50_ms": 396.9099020194006,
+      "tpot_p99_ms": 944.645292620957
+    },
+    {
+      "shape": "long",
+      "concurrency": 4,
+      "completed": 16,
+      "output_tok_s": 21.192208819631684,
+      "ttft_p50_ms": 3625.912683957722,
+      "ttft_p99_ms": 12800.95989013207,
+      "tpot_p50_ms": 126.34653701927279,
+      "tpot_p99_ms": 298.13568562385626
+    },
+    {
+      "shape": "long",
+      "concurrency": 64,
+      "completed": 256,
+      "output_tok_s": 35.47945675878035,
+      "ttft_p50_ms": 12814.468906493858,
+      "ttft_p99_ms": 209599.2335162707,
+      "tpot_p50_ms": 1466.7547540037938,
+      "tpot_p99_ms": 3719.3229799784463
+    },
+    {
+      "shape": "shared",
+      "concurrency": 1,
+      "completed": 8,
+      "output_tok_s": 13.657745479845367,
+      "ttft_p50_ms": 371.4081869693473,
+      "ttft_p99_ms": 862.36064643017,
+      "tpot_p50_ms": 63.750050279979156,
+      "tpot_p99_ms": 96.17608516988543
+    },
+    {
+      "shape": "shared",
+      "concurrency": 16,
+      "completed": 64,
+      "output_tok_s": 138.8859287917898,
+      "ttft_p50_ms": 648.8250395050272,
+      "ttft_p99_ms": 3482.254386487184,
+      "tpot_p50_ms": 92.31727636248739,
+      "tpot_p99_ms": 192.42432350945452
+    },
+    {
+      "shape": "shared",
+      "concurrency": 4,
+      "completed": 16,
+      "output_tok_s": 48.47613336318994,
+      "ttft_p50_ms": 594.6035414235666,
+      "ttft_p99_ms": 1699.708885065047,
+      "tpot_p50_ms": 69.77164437792696,
+      "tpot_p99_ms": 90.11820647196375
+    },
+    {
+      "shape": "shared",
+      "concurrency": 64,
+      "completed": 256,
+      "output_tok_s": 281.0233495161438,
+      "ttft_p50_ms": 959.5335954800248,
+      "ttft_p99_ms": 9946.548032714054,
+      "tpot_p50_ms": 177.34620482642495,
+      "tpot_p99_ms": 409.57500254556584
+    },
+    {
+      "shape": "unique",
+      "concurrency": 1,
+      "completed": 8,
+      "output_tok_s": 14.949247141284895,
+      "ttft_p50_ms": 684.7033044905402,
+      "ttft_p99_ms": 966.1114236258435,
+      "tpot_p50_ms": 61.519224149464655,
+      "tpot_p99_ms": 72.11037527586473
+    },
+    {
+      "shape": "unique",
+      "concurrency": 16,
+      "completed": 64,
+      "output_tok_s": 92.17223579572652,
+      "ttft_p50_ms": 1256.9143935106695,
+      "ttft_p99_ms": 5205.1383179891845,
+      "tpot_p50_ms": 129.1097787756099,
+      "tpot_p99_ms": 259.88804646709923
+    },
+    {
+      "shape": "unique",
+      "concurrency": 4,
+      "completed": 16,
+      "output_tok_s": 43.178443750896754,
+      "ttft_p50_ms": 894.7474699816667,
+      "ttft_p99_ms": 3083.717576257186,
+      "tpot_p50_ms": 69.95149349562794,
+      "tpot_p99_ms": 148.74024342651126
+    },
+    {
+      "shape": "unique",
+      "concurrency": 64,
+      "completed": 256,
+      "output_tok_s": 159.44138222421813,
+      "ttft_p50_ms": 2276.7292195349,
+      "ttft_p99_ms": 26645.998408674495,
+      "tpot_p50_ms": 320.45080422838106,
+      "tpot_p99_ms": 744.4549824500283
+    }
+  ],
+  "gsm8k": 0.9227,
+  "gsm8k_n": 1319
+}

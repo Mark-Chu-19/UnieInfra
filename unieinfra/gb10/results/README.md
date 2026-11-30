@@ -27,6 +27,7 @@ each `metrics.json`. `rev` is the commit each run was measured at. All runs but 
 | e5-mtp2 | 7f9340825 | `e5-base` + MTP, 2 steps | 332 s | 55.18 GB, 1700352 slots, float8_e4m3fn | 0.920 (n=200) |
 | e5-mtp3 | 7f9340825 | `e5-base` + MTP, 3 steps | 332 s | 54.93 GB, 1692672 slots, float8_e4m3fn | 0.925 (n=200) |
 | e5b-mtp3-fp8head | 8079924ea | `e5-mtp3` + `--speculative-draft-lm-head-quantization fp8` | 316 s | 53.29 GB, 1641984 slots, float8_e4m3fn | 0.925 (n=200) |
+| e7-stack | 8079924ea | FP8 weights (row-chunked GEMM) + FP8 KV + BF16 GDN state + MTP 3 steps with the FP8 draft head; full bench | 316 s | 53.29 GB, 1641984 slots, float8_e4m3fn | 0.9227 (n=1319) |
 
 Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 
@@ -86,6 +87,10 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
   (TPOT p50 59 ms), 1.79x `e5-base` against 1.51x with the BF16 head; c=4 46.1 tok/s (1.68x), c=64 157.1.
   The acceptance does not move (2.42 bench / 3.28 GSM8K against 2.38 / 3.29), GSM8K 0.925. The copy adds
   1.2 GB of draft weights, and the KV cache shrinks by as much.
+- E7 (`../opt-plan.md` §7): everything that passed, on the full bench against `main-bf16`: `unique` c=1
+  4.3 -> 14.9 tok/s (3.44x), c=64 87.5 -> 159.4 (1.82x); `shared` c=64 141.8 -> 281.0 (1.98x); `long` c=1
+  3.8 -> 10.2 (2.66x), c=64 21.5 -> 35.5 (1.65x). TTFT p50 and TPOT p50 drop at every point (`unique` c=64
+  TTFT 28.2 -> 2.3 s). GSM8K 0.9227 on all 1319 questions.
 
 ## baseline-bf16
 
@@ -272,3 +277,20 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 | unique | 1 | 13.4 | 0.68 s | 59 ms | 129 ms |
 | unique | 4 | 46.1 | 0.94 s | 80 ms | 92 ms |
 | unique | 64 | 157.1 | 2.11 s | 331 ms | 731 ms |
+
+## e7-stack
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| long | 1 | 10.2 | 3.35 s | 65 ms | 129 ms |
+| long | 4 | 21.2 | 3.63 s | 126 ms | 298 ms |
+| long | 16 | 31.6 | 6.60 s | 397 ms | 945 ms |
+| long | 64 | 35.5 | 12.81 s | 1467 ms | 3719 ms |
+| shared | 1 | 13.7 | 0.37 s | 64 ms | 96 ms |
+| shared | 4 | 48.5 | 0.59 s | 70 ms | 90 ms |
+| shared | 16 | 138.9 | 0.65 s | 92 ms | 192 ms |
+| shared | 64 | 281.0 | 0.96 s | 177 ms | 410 ms |
+| unique | 1 | 14.9 | 0.68 s | 62 ms | 72 ms |
+| unique | 4 | 43.2 | 0.89 s | 70 ms | 149 ms |
+| unique | 16 | 92.2 | 1.26 s | 129 ms | 260 ms |
+| unique | 64 | 159.4 | 2.28 s | 320 ms | 744 ms |
