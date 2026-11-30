@@ -212,6 +212,34 @@ H1 + H3 + H5 疊加後，c=64 的 decode step 估計約 125 + 44 + 12 ≈ **180 
 1. **修 FP8 GEMM 的選擇**（本地，寫 code + 測試）：在 sm12x 上大 M 不要選到變慢的 FlashInfer，例如 M > 2048 時切成 2048 一段交給 FlashInfer。這樣 chunk 8192 也能拿到 1.7x，不用靠 flag。
 2. **E5 MTP**：FP8 checkpoint 帶了 MTP 層（`mtp.fc` 等保持 BF16），在 FP8 權重上量 num-steps 1 / 2 / 3。c=1 現在 130 ms 一步，接受長度 2 就是 ~15 tok/s。
 
+### 5.4 FP8 GEMM 大 M 修正（rev 54b541cc7）
+
+原因：FlashInfer 的 SM120 kernel 用固定 128×128 tile，FP8 activation（M×K byte）一超過 L2，每一條 N tile 都從 DRAM 重讀整個 A。修法：`flashinfer_mm_fp8_blockscale` 在 SM12x 上把 A 平均切成每段約半個 L2 的 row chunk（`L2/2/K` 取最接近的 128 倍數；GB10 L2 24 MiB，K=5120 時 2432 rows、K=17408 時 768 rows），逐段寫進 output，結果與一次算完 bit-for-bit 相同。
+
+chunk 大小是掃出來的：K=5120/6144 時 1024–2432 rows 差不到 2%，3072 開始變慢，4096 以上掉下斷崖；K=17408 時 768 最快，640 慢 16%。
+
+| M=8192 | BF16 | 修正前 FlashInfer | **修正後** |
+|---|---|---|---|
+| gate_up | 30.0 ms | 57.4 | **17.2** |
+| down | 15.4 | 25.0 | **11.8** |
+| gdn_in_qkvz | 13.6 | 26.9 | **8.3** |
+
+修正後 6 種 shape、M=1024–8192 的 FP8 都比 BF16 快 1.26–2.07x，而且每一點都是 FlashInfer 最快。唯一變慢的是 `down` 在 M=1024：被切成兩段，1.26 → 1.56 ms。
+
+serving（FP8 權重、chunk 8192，其他同 `e4-fp8w-c2048`）：
+
+| | chunk 2048（E4） | **chunk 8192（修正後）** |
+|---|---|---|
+| c=1 TPOT | 130 ms | 130 ms |
+| unique c=64 tok/s / TPOT p50 | 142.9 / 315 ms | **146.1 / 287 ms** |
+| long c=1 TTFT（6144 token） | **2.86 s** | 3.34 s |
+| long c=64 tok/s / TPOT p50 | 34.0 / 1054 ms | 34.3 / 1034 ms |
+| ready | **301 s** | 512 s |
+
+判定：**修正有效，不用再靠 `--chunked-prefill-size 2048` 繞過**，chunk 8192 的 throughput 與 2048 相同或略好。但 chunk 2048 的單一長 prompt TTFT 仍快 0.5 s，啟動也快 3.5 分鐘，原因未查（應該不是 GEMM：兩者的 GEMM 都切成相近大小的 chunk）；E7 用哪個 chunk 要看要 TTFT 還是 throughput。
+
+部署方式：GB10 上沒有重 build image，而是在 `src-7f9340825` 的 image 上換掉 `flashinfer.py` 再 commit（兩個 rev 之間進到套件的程式只差這個檔案）；舊 image 留在 `unieinfra:gb10-dev-src-7f9340825`。
+
 ## 6. E5 結果：MTP（rev 7f9340825，2026-11-30）
 
 FP8 權重 + chunk 2048 + FP8 KV + BF16 state（即 E4 的 FP8 那組），只量 `unique`，c=1 / 4 / 64，各跑 GSM8K 200 題。
@@ -240,4 +268,4 @@ FP8 權重 + chunk 2048 + FP8 KV + BF16 state（即 E4 的 FP8 那組），只�
 ### 6.1 下一步
 
 1. **profile MTP 3 步的一次 decode**（nsys，c=1），拆出 draft forward、draft `lm_head`、verify、state commit。若 `lm_head` 是大頭，試 draft 用 FP8 `lm_head`（`--speculative-draft-model-quantization`）或縮小 draft 詞表。
-2. **FP8 GEMM 大 M 修正**（§5.3 第 1 項）：已在本地寫好（FlashInfer 在 SM12x 上把 A 按 L2 的一半切段），GB10 上單元測試過；microbench 與 chunk 8192 的 serving 待 GB10 空出來再量。
+2. ~~FP8 GEMM 大 M 修正~~：完成，見 §5.4。

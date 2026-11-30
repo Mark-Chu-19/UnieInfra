@@ -21,6 +21,7 @@ each `metrics.json`. `rev` is the commit each run was measured at. All runs but 
 | e4-ctl-c8192 | 7f9340825 | `main-bf16` + FP8 KV + BF16 GDN state (E1 and E2 together) | 738 s | 36.24 GB, 1187328 slots, float8_e4m3fn | 0.915 (n=200) |
 | e4-ctl-c2048 | 7f9340825 | `e4-ctl-c8192` with `--chunked-prefill-size 2048` | 452 s | 36.94 GB, 1210368 slots, float8_e4m3fn | - |
 | e4-fp8w-c2048 | 7f9340825 | `e4-ctl-c2048` on `Qwen/Qwen3.8-27B-FP8` (128x128 block FP8 weights) | 301 s | 59.58 GB, 1952256 slots, float8_e4m3fn | 0.930 (n=200) |
+| e4b-fp8w-c8192 | 54b541cc7 | `e4-fp8w-c2048` at `--chunked-prefill-size 8192`, with the SM12x FlashInfer FP8 row chunks | 512 s | 57.23 GB, 1873920 slots, float8_e4m3fn | - |
 | e5-base | 7f9340825 | `e4-fp8w-c2048` again, `unique` at c=1/4/64 (E5's control) | 302 s | 60.19 GB, 1970688 slots, float8_e4m3fn | 0.935 (n=200) |
 | e5-mtp1 | 7f9340825 | `e5-base` + `--speculative-algorithm MTP --speculative-num-steps 1` | 316 s | 55.78 GB, 1718784 slots, float8_e4m3fn | 0.930 (n=200) |
 | e5-mtp2 | 7f9340825 | `e5-base` + MTP, 2 steps | 332 s | 55.18 GB, 1700352 slots, float8_e4m3fn | 0.920 (n=200) |
@@ -63,6 +64,10 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
     chunk costs ~3% (`e4-ctl-c8192` vs `e4-ctl-c2048`).
   - FP8 KV + BF16 state together give 97.7 tok/s on `unique` c=64 (+12% over `main-bf16`); their GSM8K
     is 0.915 against 0.935 for each flag alone, within the +-1.8 pt sampling error of 200 questions.
+- E4b (`../opt-plan.md` §5.4): with FlashInfer's FP8 GEMM split into L2-sized row chunks on SM12x, the
+  FP8 weights serve at chunk 8192 as well as at 2048: `unique` c=64 146.1 vs 142.9 tok/s, `long` c=64 34.3
+  vs 34.0 tok/s, c=1 TPOT 130 ms. `long` c=1 TTFT is 3.34 s against 2.86 s at chunk 2048, and startup
+  takes 512 s against 301 s.
 - E5 (`../opt-plan.md` §6): MTP speculative decoding on the FP8 weights, against `e5-base`:
   - `unique` c=1: 7.5 -> 9.9 / 10.3 / 11.3 tok/s with 1 / 2 / 3 steps (1.32x / 1.37x / 1.51x); TPOT p50
     130 -> 93 / 86 / 75 ms.
@@ -212,6 +217,15 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 | long | 64 | 34.0 | 107.35 s | 1054 ms | 1869 ms |
 | unique | 1 | 7.5 | 0.62 s | 130 ms | 130 ms |
 | unique | 64 | 142.9 | 17.31 s | 315 ms | 442 ms |
+
+## e4b-fp8w-c8192
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| long | 1 | 6.4 | 3.34 s | 131 ms | 131 ms |
+| long | 64 | 34.3 | 108.31 s | 1034 ms | 1847 ms |
+| unique | 1 | 7.5 | 0.63 s | 130 ms | 130 ms |
+| unique | 64 | 146.1 | 19.51 s | 287 ms | 423 ms |
 
 ## e5-base
 
