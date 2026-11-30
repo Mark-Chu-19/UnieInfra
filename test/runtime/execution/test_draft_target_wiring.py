@@ -267,6 +267,78 @@ def test_wire_mtp_shares_complete_lm_head_for_opted_in_draft():
     assert draft_model.legacy is None
 
 
+def _fp8_head_args() -> ServerArgs:
+    return ServerArgs(
+        model="x",
+        speculative_algorithm="MTP",
+        speculative_draft_lm_head_quantization="fp8",
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a GPU")
+def test_wire_mtp_hands_the_draft_an_fp8_copy_of_the_head():
+    from tokenspeed.runtime.layers.fp8_draft_lm_head import Fp8DraftLMHead
+    from tokenspeed.runtime.layers.vocab_parallel_embedding import ParallelLMHead
+
+    lm_head = ParallelLMHead(1024, 512, params_dtype=torch.bfloat16).to("cuda")
+    target = _target_runner(
+        SimpleNamespace(
+            lm_head=lm_head,
+            get_embed_and_head=lambda: ("EMBED", lm_head.weight),
+            logits_processor=_head_layout(),
+        )
+    )
+    draft_model = _ModuleSharingDraft()
+
+    with mock.patch.object(factory, "get_drafter_impl", return_value=Mtp):
+        factory.configure_draft_target(
+            _fp8_head_args(), target, _draft_runner(draft_model)
+        )
+
+    embed, draft_head = draft_model.shared
+    assert embed == "EMBED"
+    assert isinstance(draft_head, Fp8DraftLMHead)
+    assert draft_head.weight.dtype == torch.float8_e4m3fn
+    # The target keeps its 16-bit head for the verify pass.
+    assert target.model.lm_head is lm_head
+    assert lm_head.weight.dtype == torch.bfloat16
+
+
+def test_wire_fp8_draft_head_needs_a_module_sharing_draft():
+    target = _target_runner(
+        SimpleNamespace(
+            lm_head=_unquantized_head(),
+            get_embed_and_head=lambda: ("EMBED", "HEAD_WEIGHT"),
+            logits_processor=_head_layout(),
+        )
+    )
+
+    with (
+        mock.patch.object(factory, "get_drafter_impl", return_value=Eagle),
+        pytest.raises(ValueError, match="complete head module"),
+    ):
+        factory.configure_draft_target(
+            _fp8_head_args(), target, _draft_runner(_WeightSharingDraft())
+        )
+
+
+def test_wire_fp8_draft_head_needs_a_drafter_sharing_the_target_head():
+    with (
+        mock.patch.object(factory, "get_drafter_impl", return_value=BaseDrafter),
+        pytest.raises(ValueError, match="drafts with its own head"),
+    ):
+        factory.configure_draft_target(
+            _fp8_head_args(),
+            _target_runner(_HeadTarget()),
+            _draft_runner(_ModuleSharingDraft()),
+        )
+
+
+def test_fp8_draft_head_needs_speculative_decoding():
+    with pytest.raises(ValueError, match="--speculative-algorithm"):
+        ServerArgs(model="x", speculative_draft_lm_head_quantization="fp8")
+
+
 def test_wire_mtp_module_sharing_requires_target_lm_head():
     target = _target_runner(
         SimpleNamespace(
@@ -1357,7 +1429,9 @@ def test_setup_configures_every_stage_without_creating_a_drafter(
     )
     target_config = object()
     factory.configure_draft_target(
-        SimpleNamespace(speculative_algorithm=algorithm),
+        SimpleNamespace(
+            speculative_algorithm=algorithm, speculative_draft_lm_head_quantization=None
+        ),
         SimpleNamespace(
             model=target, model_config=SimpleNamespace(hf_text_config=target_config)
         ),
@@ -1376,7 +1450,10 @@ def test_method_name_alone_does_not_opt_a_model_into_capture_setup(monkeypatch):
     draft = SimpleNamespace(configure_target=mock.Mock())
     with pytest.raises(TypeError, match="must implement TargetCaptureConfigurator"):
         factory.configure_draft_target(
-            SimpleNamespace(speculative_algorithm="DSPARK"),
+            SimpleNamespace(
+                speculative_algorithm="DSPARK",
+                speculative_draft_lm_head_quantization=None,
+            ),
             SimpleNamespace(model=object()),
             _draft_runner(draft),
         )

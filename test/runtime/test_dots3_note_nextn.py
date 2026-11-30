@@ -78,7 +78,7 @@ def test_draft_loader_preserves_own_embedding_and_shares_only_head(monkeypatch):
     runner = SimpleNamespace(
         model=target, mapping=SimpleNamespace(has_pp=False, is_last_pp_rank=True)
     )
-    _share_target_embed_and_head(runner, draft)
+    _share_target_embed_and_head(runner, draft, None)
     assert draft.model.embed_tokens.weight is own_embedding
     assert draft.lm_head.weight is main_head
     with pytest.raises(KeyError):

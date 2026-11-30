@@ -33,6 +33,7 @@ from tokenspeed.runtime.execution.model_executor import (
 )
 from tokenspeed.runtime.execution.model_runner import ModelRunner
 from tokenspeed.runtime.layers.attention.configs.base import is_block_drafter
+from tokenspeed.runtime.layers.fp8_draft_lm_head import Fp8DraftLMHead
 from tokenspeed.runtime.layers.logits_processor import (
     should_apply_lm_head_quant_method,
 )
@@ -81,7 +82,9 @@ def _eagle_aux_layer_ids(hf_config) -> list[int] | None:
     return None
 
 
-def _share_target_embed_and_head(model_runner: ModelRunner, draft_model) -> None:
+def _share_target_embed_and_head(
+    model_runner: ModelRunner, draft_model, draft_lm_head_quantization: str | None
+) -> None:
     """Alias the target's embedding/LM head into an EAGLE-style draft.
 
     Binds what the target reports. Off the pipeline that is both sides, and
@@ -92,6 +95,11 @@ def _share_target_embed_and_head(model_runner: ModelRunner, draft_model) -> None
     keep the embedding its checkpoint ships -- checked after the call, since a
     draft that aliases ``None`` into its embedding fails only at the first
     forward.
+
+    ``draft_lm_head_quantization="fp8"`` hands the draft a block-FP8 copy of
+    the target's head instead of the head itself (``Fp8DraftLMHead``); it
+    needs a draft that takes the complete head module. ``None`` shares the
+    head as it is.
     """
     mapping = model_runner.mapping
     if mapping.has_pp and not mapping.is_last_pp_rank:
@@ -107,8 +115,20 @@ def _share_target_embed_and_head(model_runner: ModelRunner, draft_model) -> None
             raise ValueError(
                 "Draft model requires the target's complete lm_head module."
             )
+        if draft_lm_head_quantization == "fp8":
+            lm_head = Fp8DraftLMHead(lm_head)
+        elif draft_lm_head_quantization is not None:
+            raise ValueError(
+                f"Unknown draft LM-head quantization {draft_lm_head_quantization!r}"
+            )
         module_setter(draft_model, embed, lm_head)
     else:
+        if draft_lm_head_quantization is not None:
+            raise ValueError(
+                f"{type(draft_model).__name__} aliases the target's head weight; "
+                "--speculative-draft-lm-head-quantization needs a draft that takes "
+                "the complete head module (set_embed_and_head_module)."
+            )
         if head is None:
             raise ValueError("Draft model requires the target's lm_head weight.")
         draft_model.set_embed_and_head(embed, head)
@@ -212,8 +232,20 @@ def configure_draft_target(
         draft_model.configure_target(
             model_runner.model, model_runner.model_config.hf_text_config
         )
+    if (
+        server_args.speculative_draft_lm_head_quantization is not None
+        and not DrafterImpl.shares_target_embed_head
+    ):
+        raise ValueError(
+            f"--speculative-draft-lm-head-quantization quantizes the target head a "
+            f"draft shares; {DrafterImpl.__name__} drafts with its own head."
+        )
     if DrafterImpl.shares_target_embed_head:
-        _share_target_embed_and_head(model_runner, draft_model)
+        _share_target_embed_and_head(
+            model_runner,
+            draft_model,
+            server_args.speculative_draft_lm_head_quantization,
+        )
     if server_args.speculative_algorithm in AUX_CAPTURE_SPEC_ALGORITHMS:
         # capture the layers the draft was trained on, not the default
         aux_layer_ids = server_args.eagle3_layers_to_capture or _eagle_aux_layer_ids(

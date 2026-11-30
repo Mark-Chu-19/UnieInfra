@@ -802,6 +802,7 @@ class ServerArgs:
     speculative_draft_model_path: str | None = None
     speculative_draft_model_revision: str | None = None
     speculative_draft_model_quantization: str | None = "unquant"
+    speculative_draft_lm_head_quantization: str | None = None
     speculative_num_steps: int = 3
     speculative_eagle_topk: int = 1
     speculative_num_draft_tokens: int | None = None
@@ -2132,6 +2133,15 @@ class ServerArgs:
 
         if self.speculative_draft_model_quantization == "unquant":
             self.speculative_draft_model_quantization = None
+
+        if (
+            self.speculative_draft_lm_head_quantization is not None
+            and self.speculative_algorithm is None
+        ):
+            raise ValueError(
+                "--speculative-draft-lm-head-quantization needs speculative "
+                "decoding: pass --speculative-algorithm"
+            )
 
         if self.speculative_algorithm in BLOCK_SPEC_ALGORITHMS:
             expected_steps = max(int(self.speculative_num_draft_tokens) - 1, 0)
@@ -4685,6 +4695,15 @@ class ServerArgs:
             type=str,
             default=ServerArgs.speculative_draft_model_quantization,
             help="Quantization method for the draft model. Defaults to 'unquant'.",
+        )
+        parser.add_argument(
+            "--speculative-draft-lm-head-quantization",
+            type=str,
+            choices=["fp8"],
+            default=ServerArgs.speculative_draft_lm_head_quantization,
+            help="Give a draft that shares the target's 16-bit LM head a 128x128 "
+            "block-FP8 copy of it, read once per draft step (MTP). The verify "
+            "pass keeps the 16-bit head. Unset shares the head as it is.",
         )
         parser.add_argument(
             "--speculative-num-steps",
