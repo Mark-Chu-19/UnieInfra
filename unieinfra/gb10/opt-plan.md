@@ -162,3 +162,52 @@ H1 + H3 + H5 疊加後，c=64 的 decode step 估計約 125 + 44 + 12 ≈ **180 
 
 1. **E4 FP8 權重**（最大單項效益：c=1 和 prefill 都直接受益）。本地先確認 sm_121 上 FP8 blockscale GEMM 選到哪個 kernel、以及 plugin 的接線，再上 GB10 下載 checkpoint 量測。
 2. 下一次上 GB10 時，順便把 E1 + E2 疊加起來跑一次，同時重跑一次 `main-bf16` 的 c=64，量出同一時段的噪音。
+
+## 5. E4 結果：FP8 權重（rev 7f9340825，2026-11-30）
+
+### 5.1 GEMM microbench（GB10，CUDA graph 計時）
+
+- 註冊的 FP8 block-scale GEMM 只有 Triton 和 FlashInfer。這個 image 的 DeepGEMM 沒有 SM120 kernel；plugin 的 gemm 在 main 上沒有註冊。selector 除了 M=17–32 選 Triton 以外，其他 M 都選 FlashInfer。
+- decode（M ≤ 256）：6 種 shape 的 FP8 都是 BF16 的 2 倍快，210–240 GB/s，貼著頻寬上限；Triton 和 FlashInfer 差不多。
+- prefill（M 大）：FlashInfer 在 M ≈ 3072–4096 之後突然變慢（`down` 在 2048–3072 之間）。
+
+| gate_up（N=34816, K=5120） | BF16 | FP8 Triton | FP8 FlashInfer |
+|---|---|---|---|
+| M=1024 | 4.56 ms | 2.78 | **2.17** |
+| M=2048 | 8.09 | 5.55 | **4.31** |
+| M=4096 | 15.47 | **11.20** | 12.44 |
+| M=8192 | 29.70 | **22.24** | 57.39 |
+
+每個 token 的成本：BF16@8192 3.6 µs，Triton@8192 2.7 µs，FlashInfer@2048 2.1 µs。所以 E4 用 `--chunked-prefill-size 2048`，讓 prefill 的 M 留在 FlashInfer 的快區，並加一組同 chunk 的 BF16 對照。
+
+### 5.2 serving
+
+三組都開 FP8 KV + BF16 state。
+
+| | ctl c8192（BF16） | ctl c2048（BF16） | **FP8 權重 c2048** | FP8 對 ctl c2048 |
+|---|---|---|---|---|
+| c=1 TPOT | 225 ms | 226 ms | **130 ms** | 1.74x |
+| unique c=1 TTFT | 1.01 s | 1.01 s | 0.62 s | 1.63x |
+| long c=1 TTFT（6144 token） | 4.63 s | 4.85 s | 2.86 s | 1.70x（~2150 tok/s） |
+| unique c=64 tok/s | 97.7 | 94.8 | **142.9** | +51% |
+| unique c=64 TPOT p50 | 440 ms | 482 ms | 315 ms | |
+| long c=64 tok/s | 24.4 | 23.6 | **34.0** | +44% |
+| long c=64 TPOT p50 | 1432 ms | 1505 ms | 1054 ms | |
+| KV | 36.2 GB | 36.9 GB | 59.6 GB（195 萬 slots） | |
+| ready | 738 s | 452 s | 301 s | |
+| GSM8K（n=200） | 0.915 | - | **0.930** | |
+
+判定：**E4 過**。c=1 TPOT 130 ms（判準 ≤ 130）、prefill ~2150 tok/s（判準 ≥ 2000）、GSM8K 0.930（基準 0.925）。
+
+跟最初的 `main-bf16` 比：c=1 4.3 → 7.5 tok/s，unique c=64 87.5 → 142.9 tok/s（+63%），long c=64 21.5 → 34.0 tok/s（+58%）。
+
+其他觀察：
+
+- **chunk 2048 對 BF16 權重只慢約 3%**，所以 E4 的提升幾乎都來自 FP8 權重。
+- **E1 + E2 疊加的 GSM8K 是 0.915**，單獨開各是 0.935。200 題的抽樣誤差約 ±1.8 pt，FP8 權重那組（同樣兩個 flag）是 0.930，所以應該是噪音；E7 用完整 GSM8K（1319 題）確認。
+- **啟動時間變短**：chunk 2048 讓 ready 從 738 s 降到 452 s，FP8 權重再降到 301 s（權重少一半）。
+
+### 5.3 下一步
+
+1. **修 FP8 GEMM 的選擇**（本地，寫 code + 測試）：在 sm12x 上大 M 不要選到變慢的 FlashInfer，例如 M > 2048 時切成 2048 一段交給 FlashInfer。這樣 chunk 8192 也能拿到 1.7x，不用靠 flag。
+2. **E5 MTP**：FP8 checkpoint 帶了 MTP 層（`mtp.fc` 等保持 BF16），在 FP8 權重上量 num-steps 1 / 2 / 3。c=1 現在 130 ms 一步，接受長度 2 就是 ~15 tok/s。

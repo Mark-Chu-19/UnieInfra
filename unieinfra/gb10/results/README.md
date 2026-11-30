@@ -18,6 +18,9 @@ each `metrics.json`. `rev` is the commit each run was measured at. All runs but 
 | e1-fp8kv | 7f9340825 | `main-bf16` + `--kv-cache-dtype fp8_e4m3` | 753 s | 35.92 GB, 1176576 slots, float8_e4m3fn | 0.935 (n=200) |
 | e2-bf16state | 7f9340825 | `main-bf16` + `--mamba-ssm-dtype bfloat16` (GDN state in BF16) | 769 s | 36.14 GB, 592128 slots, bfloat16 | 0.935 (n=200) |
 | e3-mixed | 7f9340825 | `main-bf16` + `--enable-mixed-batch` | 754 s | 37.04 GB, 606720 slots, bfloat16 | - |
+| e4-ctl-c8192 | 7f9340825 | `main-bf16` + FP8 KV + BF16 GDN state (E1 and E2 together) | 738 s | 36.24 GB, 1187328 slots, float8_e4m3fn | 0.915 (n=200) |
+| e4-ctl-c2048 | 7f9340825 | `e4-ctl-c8192` with `--chunked-prefill-size 2048` | 452 s | 36.94 GB, 1210368 slots, float8_e4m3fn | - |
+| e4-fp8w-c2048 | 7f9340825 | `e4-ctl-c2048` on `Qwen/Qwen3.8-27B-FP8` (128x128 block FP8 weights) | 301 s | 59.58 GB, 1952256 slots, float8_e4m3fn | 0.930 (n=200) |
 
 Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 
@@ -46,6 +49,16 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
     idle (E0), so running prefill inside decode steps only reorders the same work.
   - `long` c=64 TPOT varies by ~200 ms between runs (E2 gains 200 ms there without touching the KV, and
     `fp8-kv` lost 109 ms to `baseline-bf16`); read the `long` c=64 differences above as approximate.
+- E4 (`../opt-plan.md` §5): FP8 weights against a BF16 control with the same flags and chunk size:
+  - c=1 TPOT 226 -> 130 ms (4.3 -> 7.5 tok/s, 1.74x): decode reads ~27 GB instead of ~52 GB.
+  - `unique` c=64 94.8 -> 142.9 tok/s (+51%), `long` c=64 23.6 -> 34.0 tok/s (+44%); GSM8K 0.930.
+  - Prefill: `long` c=1 TTFT 4.85 -> 2.86 s, ~2150 tok/s for a 6144-token prompt.
+  - Chunk 2048 is there because FlashInfer's FP8 block-scale GEMM, which selection picks at every M
+    but 17-32 on sm_121, slows down past M ~3072: at M=8192 it is 2x slower than BF16, while Triton is
+    1.3x faster and FlashInfer at M <= 2048 is ~1.7x faster per token. With BF16 weights the smaller
+    chunk costs ~3% (`e4-ctl-c8192` vs `e4-ctl-c2048`).
+  - FP8 KV + BF16 state together give 97.7 tok/s on `unique` c=64 (+12% over `main-bf16`); their GSM8K
+    is 0.915 against 0.935 for each flag alone, within the +-1.8 pt sampling error of 200 questions.
 
 ## baseline-bf16
 
@@ -156,3 +169,30 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 | long | 64 | 22.5 | 28.83 s | 2621 ms | 2780 ms |
 | unique | 1 | 4.3 | 1.01 s | 226 ms | 226 ms |
 | unique | 64 | 87.4 | 18.05 s | 590 ms | 717 ms |
+
+## e4-ctl-c8192
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| long | 1 | 3.8 | 4.63 s | 226 ms | 226 ms |
+| long | 64 | 24.4 | 155.27 s | 1432 ms | 2582 ms |
+| unique | 1 | 4.3 | 1.01 s | 225 ms | 225 ms |
+| unique | 64 | 97.7 | 27.79 s | 440 ms | 632 ms |
+
+## e4-ctl-c2048
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| long | 1 | 3.8 | 4.85 s | 227 ms | 227 ms |
+| long | 64 | 23.6 | 154.06 s | 1505 ms | 2678 ms |
+| unique | 1 | 4.3 | 1.01 s | 226 ms | 226 ms |
+| unique | 64 | 94.8 | 24.98 s | 482 ms | 665 ms |
+
+## e4-fp8w-c2048
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| long | 1 | 6.6 | 2.86 s | 131 ms | 131 ms |
+| long | 64 | 34.0 | 107.35 s | 1054 ms | 1869 ms |
+| unique | 1 | 7.5 | 0.62 s | 130 ms | 130 ms |
+| unique | 64 | 142.9 | 17.31 s | 315 ms | 442 ms |
