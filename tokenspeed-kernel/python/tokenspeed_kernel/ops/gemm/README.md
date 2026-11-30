@@ -3,6 +3,18 @@
 TRT-LLM's DeepSeek V3 fused-A projection and cuBLASLt NVFP4 GEMM provider are
 built into tokenspeed-kernel's CUDA extension, adapted from TensorRT-LLM.
 
+## SM12x FlashInfer block-FP8 row chunks
+
+FlashInfer's SM120 groupwise kernel (also run on sm_121) walks fixed 128x128
+tiles. Once the FP8 activation (`M x K` bytes) outgrows the L2, each column of
+output tiles reads all of it again from DRAM. On GB10 (24 MiB L2) the
+`M=8192, N=34816, K=5120` GEMM then takes 57 ms, 2x slower than BF16, against
+17 ms for the same rows in 2048-row calls. `flashinfer_mm_fp8_blockscale`
+therefore splits `A` on SM12x into row chunks whose FP8 bytes fit half the L2
+(`fp8_blockscale_row_chunks`; a multiple of 128 rows, at least 128) and writes
+each chunk into its rows of the output. Results match a single call bit for
+bit: the chunks start on tile boundaries.
+
 ## Blackwell block-FP8 automatic selection
 
 For standard FP32-scaled 128x128 block-FP8 GEMM on SM10x, automatic selection

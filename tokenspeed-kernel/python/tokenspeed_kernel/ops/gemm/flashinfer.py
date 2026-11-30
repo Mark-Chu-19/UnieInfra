@@ -139,6 +139,44 @@ def _supports_flashinfer_fp8_blockscale(m: int, _n: int, _k: int) -> bool:
     return not 17 <= m <= 32
 
 
+def fp8_blockscale_row_chunks(m: int, k: int, l2_bytes: int) -> list[tuple[int, int]]:
+    """Split ``m`` activation rows so each call's FP8 ``A`` fits in half the L2.
+
+    FlashInfer's SM120 groupwise kernel walks fixed 128x128 tiles. Once the
+    ``m x k`` FP8 activation outgrows the L2, every column of output tiles
+    reads all of ``A`` again from DRAM, and the GEMM slows down sharply: on
+    GB10 (sm_121), ``m=8192, n=34816, k=5120`` takes 57 ms where four
+    2048-row calls take 17 ms. Half the L2 leaves room for the weight tiles.
+
+    Args:
+        m: Activation rows.
+        k: Reduction size, i.e. FP8 bytes per activation row.
+        l2_bytes: L2 cache size of the device.
+
+    Returns:
+        ``(start, rows)`` pairs covering ``[0, m)`` in order. Each holds at
+        most the row budget (a multiple of 128, at least 128), except that a
+        trailing remainder of 32 rows or fewer joins the chunk before it:
+        FlashInfer rejects 17 to 32 rows, and splitting off so few rows buys
+        nothing.
+    """
+    budget = max(128, l2_bytes // 2 // k // 128 * 128)
+    chunks: list[tuple[int, int]] = []
+    start = 0
+    while start < m:
+        rows = min(budget, m - start)
+        if m - start - rows <= 32:
+            rows = m - start
+        chunks.append((start, rows))
+        start += rows
+    return chunks
+
+
+@functools.cache
+def _l2_bytes(device_index: int) -> int:
+    return torch.cuda.get_device_properties(device_index).L2_cache_size
+
+
 if gemm_fp8_nt_groupwise is not error_fn:
 
     @register_kernel(
@@ -208,6 +246,36 @@ if gemm_fp8_nt_groupwise is not error_fn:
             and out.shape == (orig_m, B.shape[0])
             and out.data_ptr() % 16 == 0
         )
+        if platform.arch_version.major == SM120_ARCH_MAJOR:
+            chunks = fp8_blockscale_row_chunks(
+                orig_m, A.shape[1], _l2_bytes(A.device.index)
+            )
+            if len(chunks) > 1:
+                output = (
+                    out
+                    if direct_out
+                    else torch.empty(
+                        orig_m, B.shape[0], device=A.device, dtype=out_dtype
+                    )
+                )
+                # Row slices of contiguous tensors stay contiguous, and with
+                # n and k multiples of 128 every slice start stays 16-byte
+                # aligned.
+                for start, rows in chunks:
+                    rows_slice = slice(start, start + rows)
+                    gemm_fp8_nt_groupwise(
+                        A[rows_slice],
+                        B,
+                        A_scales[rows_slice],
+                        B_scales,
+                        scale_major_mode="K",
+                        out=output[rows_slice],
+                        out_dtype=out_dtype,
+                    )
+                if out is not None and not direct_out:
+                    out.copy_(output)
+                    return out
+                return output
         output = gemm_fp8_nt_groupwise(
             A,
             B,
