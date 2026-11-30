@@ -291,7 +291,26 @@ FP8 權重 + chunk 2048 + FP8 KV + BF16 state（即 E4 的 FP8 那組），只�
 | draft 專用 FP8 head（per-row scale，3 × ~5.5 ms） | ~150 ms | ~63 ms | 2.06x |
 | draft 只看高頻詞表（例如 32k，3 × ~1 ms） | ~137 ms | ~58 ms | 2.25x（接受率會降） |
 
-### 6.2 下一步
+### 6.2 修法的選擇
 
-1. **draft 專用 FP8 `lm_head`**：載入後把 target head 量化成 E4M3 + per-row scale 給 draft 用（多 1.27 GB），GEMV 用現成的 `mv_fp8_weight`；verify 仍用 BF16 head，輸出不變（draft 只影響接受率）。預期 c=1 TPOT 75 → ~63 ms。
+draft 專用 FP8 `lm_head`。原本打算用 `mv_fp8_weight`（per-row scale GEMV），但它在 NVIDIA 上只有 torch 參考實作（先升成 FP32 再算），所以改用 128×128 block FP8，走 FP8 權重本來就在用的 FlashInfer block-scale GEMM（M ≤ 256 時 210–240 GB/s，見 §5.1）。
+
+實作（rev 8079924ea）：`--speculative-draft-lm-head-quantization fp8`。共用 head 時，`Fp8DraftLMHead` 把 target 的 BF16 head 量化一次交給 draft；verify 仍用 BF16 head，輸出分佈不變，只有接受率會受影響。
+
+### 6.3 E5b：MTP 3 步 + FP8 draft head
+
+| | base | MTP 3 步（BF16 head） | **MTP 3 步（FP8 draft head）** |
+|---|---|---|---|
+| c=1 tok/s | 7.5 | 11.3（1.51x） | **13.4（1.79x）** |
+| c=1 TPOT p50 | 130 ms | 75 ms | **59 ms** |
+| c=4 tok/s | 27.4 | 31.9 | **46.1（1.68x）** |
+| c=64 tok/s | 145.9 | 149.7 | **157.1（+8%）** |
+| 接受長度（bench / GSM8K） | - | 2.38 / 3.29 | 2.42 / 3.28 |
+| 每步（TPOT × 接受長度） | 130 ms | ~179 ms | ~143 ms |
+| draft 權重 / KV | - / 60.2 GB | 0.44 / 54.9 GB | 1.63 / 53.3 GB |
+| GSM8K（n=200） | 0.935 | 0.925 | 0.925 |
+
+判定：**E5 過**（c=1 1.79x，判準 1.6x）。接受長度沒有變，FP8 head 只拿掉了 draft 的讀取成本：每步從 ~179 ms 降到 ~143 ms，比估算的 150 ms 還好（block FP8 GEMM 比 per-row GEMV 估算的頻寬高）。c=4 也從 1.16x 變 1.68x；c=64 小幅提升。代價是 draft 多 1.2 GB，KV 少同樣大小。
+
+剩下比一般 decode 多的 ~13 ms，主要是 3 次 FP8 head（約 3 × 3–4 ms）與 draft 層本身；再往下要縮小 draft 詞表，接受率會受影響，先不做。
 2. ~~FP8 GEMM 大 M 修正~~：完成，見 §5.4。

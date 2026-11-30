@@ -26,6 +26,7 @@ each `metrics.json`. `rev` is the commit each run was measured at. All runs but 
 | e5-mtp1 | 7f9340825 | `e5-base` + `--speculative-algorithm MTP --speculative-num-steps 1` | 316 s | 55.78 GB, 1718784 slots, float8_e4m3fn | 0.930 (n=200) |
 | e5-mtp2 | 7f9340825 | `e5-base` + MTP, 2 steps | 332 s | 55.18 GB, 1700352 slots, float8_e4m3fn | 0.920 (n=200) |
 | e5-mtp3 | 7f9340825 | `e5-base` + MTP, 3 steps | 332 s | 54.93 GB, 1692672 slots, float8_e4m3fn | 0.925 (n=200) |
+| e5b-mtp3-fp8head | 8079924ea | `e5-mtp3` + `--speculative-draft-lm-head-quantization fp8` | 316 s | 53.29 GB, 1641984 slots, float8_e4m3fn | 0.925 (n=200) |
 
 Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 
@@ -80,6 +81,11 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
   - `run.sh` read the KV size from the last per-pool allocation line, which is the draft's pool when
     speculation is on (it reported 3.2-3.3 GB). It now reads the startup memory summary; the E5
     `metrics.json` files carry the corrected values.
+- E5b (`../opt-plan.md` §6.3): the draft reads a 128x128 block-FP8 copy of the 2.5 GB LM head
+  (`--speculative-draft-lm-head-quantization fp8`). With 3 MTP steps, `unique` c=1 runs at 13.4 tok/s
+  (TPOT p50 59 ms), 1.79x `e5-base` against 1.51x with the BF16 head; c=4 46.1 tok/s (1.68x), c=64 157.1.
+  The acceptance does not move (2.42 bench / 3.28 GSM8K against 2.38 / 3.29), GSM8K 0.925. The copy adds
+  1.2 GB of draft weights, and the KV cache shrinks by as much.
 
 ## baseline-bf16
 
@@ -258,3 +264,11 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 | unique | 1 | 11.3 | 0.72 s | 75 ms | 152 ms |
 | unique | 4 | 31.9 | 0.95 s | 88 ms | 189 ms |
 | unique | 64 | 149.7 | 2.16 s | 347 ms | 820 ms |
+
+## e5b-mtp3-fp8head
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| unique | 1 | 13.4 | 0.68 s | 59 ms | 129 ms |
+| unique | 4 | 46.1 | 0.94 s | 80 ms | 92 ms |
+| unique | 64 | 157.1 | 2.11 s | 331 ms | 731 ms |
