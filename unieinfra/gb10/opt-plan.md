@@ -265,7 +265,33 @@ FP8 權重 + chunk 2048 + FP8 KV + BF16 state（即 E4 的 FP8 那組），只�
 
 另外：`run.sh` 原本從最後一行 `KV Cache is allocated` 讀 KV 大小，開 MTP 時那行是 draft 的 pool，報成 3.2 GB。已改成讀啟動時的 memory summary（target + draft 一共約 55 GB，比 base 少 5 GB；draft 權重只佔 0.44 GB，其餘應該是 verify 的 CUDA graph 與 state，未細查）。
 
-### 6.1 下一步
+### 6.1 MTP 3 步的 profile（nsys，c=1，rev 54b541cc7 的 image，2026-12-01）
 
-1. **profile MTP 3 步的一次 decode**（nsys，c=1），拆出 draft forward、draft `lm_head`、verify、state commit。若 `lm_head` 是大頭，試 draft 用 FP8 `lm_head`（`--speculative-draft-model-quantization`）或縮小 draft 詞表。
+設定同 `e5-mtp3`。錄到 15 步，每步 178–181 ms，很穩定：
+
+| 每步 | 時間 | 次數 |
+|---|---|---|
+| FP8 GEMM（verify 的 64 層 + draft 層，M=4） | 118 ms | 268 |
+| **draft `lm_head`（cuBLAS `gemvx`，M=1，BF16 248320×5120）** | **45 ms（3 × 15 ms）** | 3 |
+| verify `lm_head`（cutlass wmma，M=4） | 11 ms | 1 |
+| 其他 BF16 小 GEMM（`in_proj_a/b` 等） | 9.5 ms | 51 |
+| GDN / state commit / attention / 其他 | ~4 ms | |
+
+- **假設成立**：比一般 decode（130 ms）多出的 ~49 ms，有 45 ms 是 draft 的 `lm_head`。draft 和 target 共用 BF16 的 `lm_head`（`set_embed_and_head`），每個 draft 步都讀一次 2.54 GB。
+- cuBLAS 的 M=1 `gemvx` 只跑 170 GB/s（2.54 GB / 15 ms），同一個 weight 在 verify 用 wmma（M=4）是 11 ms、233 GB/s。
+- verify 本身幾乎不比 decode 貴：M=4 的 FP8 GEMM 118 ms，與 M=1 的權重讀取量相同；GDN 的 verify / commit 合計不到 2 ms。
+- `--speculative-draft-model-quantization fp8_weight_only` 幫不上：它只量化 MLP 與 attention 輸出投影，而且 draft 的 head 是從 target 換進來的 BF16 tensor。TokenSpeed 也沒有縮小 draft 詞表的選項（`get_hot_token_id` 回傳 None，沒有呼叫端）。
+
+估算（bench 接受長度 2.38）：
+
+| draft `lm_head` | 每步 | c=1 TPOT | 對 base 130 ms |
+|---|---|---|---|
+| 現在（BF16 gemv，3 × 15 ms） | 179 ms | 75 ms | 1.73x |
+| BF16 但走 233 GB/s 的 kernel（3 × 11 ms） | ~167 ms | ~70 ms | 1.86x |
+| draft 專用 FP8 head（per-row scale，3 × ~5.5 ms） | ~150 ms | ~63 ms | 2.06x |
+| draft 只看高頻詞表（例如 32k，3 × ~1 ms） | ~137 ms | ~58 ms | 2.25x（接受率會降） |
+
+### 6.2 下一步
+
+1. **draft 專用 FP8 `lm_head`**：載入後把 target head 量化成 E4M3 + per-row scale 給 draft 用（多 1.27 GB），GEMV 用現成的 `mv_fp8_weight`；verify 仍用 BF16 head，輸出不變（draft 只影響接受率）。預期 c=1 TPOT 75 → ~63 ms。
 2. ~~FP8 GEMM 大 M 修正~~：完成，見 §5.4。
