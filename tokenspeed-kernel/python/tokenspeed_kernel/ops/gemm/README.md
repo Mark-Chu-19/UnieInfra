@@ -9,11 +9,18 @@ FlashInfer's SM120 groupwise kernel (also run on sm_121) walks fixed 128x128
 tiles. Once the FP8 activation (`M x K` bytes) outgrows the L2, each column of
 output tiles reads all of it again from DRAM. On GB10 (24 MiB L2) the
 `M=8192, N=34816, K=5120` GEMM then takes 57 ms, 2x slower than BF16, against
-17 ms for the same rows in 2048-row calls. `flashinfer_mm_fp8_blockscale`
-therefore splits `A` on SM12x into row chunks whose FP8 bytes fit half the L2
-(`fp8_blockscale_row_chunks`; a multiple of 128 rows, at least 128) and writes
-each chunk into its rows of the output. Results match a single call bit for
-bit: the chunks start on tile boundaries.
+16 ms for the same rows in 2048-row calls. `flashinfer_mm_fp8_blockscale`
+therefore splits `A` on SM12x into equal row chunks whose FP8 bytes fit about
+half the L2 (`fp8_blockscale_row_chunks`) and writes each chunk into its rows of
+the output. Results match a single call bit for bit: the chunks start on tile
+boundaries.
+
+GB10 measurements behind the budget (`L2 / 2 / K`, rounded to the nearest 128
+rows): at `K=5120` and `6144`, chunks of 1024 to 2432 rows run within 2% of
+each other and slow down from 3072; at `K=17408`, 768 rows is the fastest
+measured size and 640 is 16% slower. One measured cost remains: at `K=17408`
+a 1024-row activation splits in two and takes 1.40 ms, where one call takes
+1.17 ms.
 
 ## Blackwell block-FP8 automatic selection
 

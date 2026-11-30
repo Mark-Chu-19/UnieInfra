@@ -140,13 +140,18 @@ def _supports_flashinfer_fp8_blockscale(m: int, _n: int, _k: int) -> bool:
 
 
 def fp8_blockscale_row_chunks(m: int, k: int, l2_bytes: int) -> list[tuple[int, int]]:
-    """Split ``m`` activation rows so each call's FP8 ``A`` fits in half the L2.
+    """Split ``m`` activation rows so each call's FP8 ``A`` fits about half the L2.
 
     FlashInfer's SM120 groupwise kernel walks fixed 128x128 tiles. Once the
     ``m x k`` FP8 activation outgrows the L2, every column of output tiles
     reads all of ``A`` again from DRAM, and the GEMM slows down sharply: on
-    GB10 (sm_121), ``m=8192, n=34816, k=5120`` takes 57 ms where four
-    2048-row calls take 17 ms. Half the L2 leaves room for the weight tiles.
+    GB10 (sm_121, 24 MiB L2), ``m=8192, n=34816, k=5120`` takes 57 ms where
+    four 2048-row calls take 16 ms. Half the L2 leaves room for the weight
+    tiles. Measured on GB10, chunks from 1024 to 2432 rows run within 2% of
+    each other at ``k=5120`` and slow down from 3072 rows; at ``k=17408`` 768
+    rows beat 640 by 16%, so the budget rounds to the nearest 128 rows rather
+    than down. The rows are spread evenly over the chunks so that no small
+    remainder runs as a call of its own.
 
     Args:
         m: Activation rows.
@@ -154,17 +159,19 @@ def fp8_blockscale_row_chunks(m: int, k: int, l2_bytes: int) -> list[tuple[int, 
         l2_bytes: L2 cache size of the device.
 
     Returns:
-        ``(start, rows)`` pairs covering ``[0, m)`` in order. Each holds at
-        most the row budget (a multiple of 128, at least 128), except that a
-        trailing remainder of 32 rows or fewer joins the chunk before it:
-        FlashInfer rejects 17 to 32 rows, and splitting off so few rows buys
-        nothing.
+        ``(start, rows)`` pairs covering ``[0, m)`` in order. All chunks but
+        the last hold the same multiple of 128 rows, at most the row budget
+        (itself a multiple of 128, at least 128). A trailing remainder of 32
+        rows or fewer joins the chunk before it, since FlashInfer rejects 17
+        to 32 rows, so the last chunk may exceed the budget by up to 32.
     """
-    budget = max(128, l2_bytes // 2 // k // 128 * 128)
+    budget = max(128, round(l2_bytes / 2 / k / 128) * 128)
+    count = -(-m // budget)
+    step = -(-m // count // 128) * 128 if count > 1 else m
     chunks: list[tuple[int, int]] = []
     start = 0
     while start < m:
-        rows = min(budget, m - start)
+        rows = min(step, m - start)
         if m - start - rows <= 32:
             rows = m - start
         chunks.append((start, rows))

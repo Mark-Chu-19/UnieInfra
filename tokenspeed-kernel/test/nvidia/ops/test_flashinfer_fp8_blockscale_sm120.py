@@ -34,42 +34,48 @@ from tokenspeed_kernel.registry import error_fn
 _MIB = 1024 * 1024
 
 
+@pytest.mark.parametrize("k", [5120, 6144, 17408, 1 << 20])
+def test_row_chunks_cover_rows_within_budget(k: int) -> None:
+    l2_bytes = 24 * _MIB
+    budget = max(128, round(l2_bytes / 2 / k / 128) * 128)
+    for m in range(1, 20_000):
+        chunks = fp8_blockscale_row_chunks(m, k, l2_bytes)
+        rows = [r for _, r in chunks]
+
+        assert chunks[0][0] == 0 and sum(rows) == m
+        assert all(
+            start + r == next_start
+            for (start, r), (next_start, _) in zip(chunks, chunks[1:])
+        )
+        # Equal chunks of whole tiles within the budget; only the last one
+        # differs, and it may carry a remainder of up to 32 rows.
+        assert len(set(rows[:-1])) <= 1
+        assert all(r % 128 == 0 and r <= budget for r in rows[:-1])
+        assert rows[-1] <= budget + 32
+        # FlashInfer rejects 17-32 rows, so a split never leaves such a chunk.
+        assert len(chunks) == 1 or all(not 17 <= r <= 32 for r in rows)
+
+
 @pytest.mark.parametrize(
-    "m, k, l2_bytes",
+    "m, k, rows",
     [
-        (1, 5120, 24 * _MIB),
-        (2432, 5120, 24 * _MIB),
-        (8192, 5120, 24 * _MIB),
-        (8192, 17408, 24 * _MIB),
-        (2432 + 20, 5120, 24 * _MIB),
-        (2432 + 33, 5120, 24 * _MIB),
-        (300, 1 << 20, 24 * _MIB),
-        (8192, 5120, 128 * _MIB),
+        # GB10, 24 MiB L2. At k=5120 one 8192-row call ran 2x slower than
+        # BF16; 1024- to 2432-row chunks ran within 2% of each other.
+        (8192, 5120, [2048] * 4),
+        (3072, 5120, [1536] * 2),
+        # At k=17408, 768-row chunks were the fastest measured.
+        (8192, 17408, [768] * 10 + [512]),
+        # An activation within the budget stays one call.
+        (2432, 5120, [2432]),
     ],
 )
-def test_row_chunks_cover_rows_within_budget(m: int, k: int, l2_bytes: int) -> None:
-    budget = max(128, l2_bytes // 2 // k // 128 * 128)
-    chunks = fp8_blockscale_row_chunks(m, k, l2_bytes)
-
-    starts = [start for start, _ in chunks]
-    assert starts == sorted(starts)
-    assert sum(rows for _, rows in chunks) == m
-    assert all(
-        start + rows == next_start
-        for (start, rows), (next_start, _) in zip(chunks, chunks[1:])
-    )
-    # Every chunk fits the budget; the last may carry up to 32 extra rows.
-    assert all(rows <= budget for _, rows in chunks[:-1])
-    assert chunks[-1][1] <= budget + 32
-    # FlashInfer rejects 17-32 rows, so a split never leaves such a chunk.
-    assert len(chunks) == 1 or all(not 17 <= rows <= 32 for _, rows in chunks)
+def test_row_chunks_on_gb10(m: int, k: int, rows: list[int]) -> None:
+    chunks = fp8_blockscale_row_chunks(m, k, 24 * _MIB)
+    assert [r for _, r in chunks] == rows
 
 
-def test_row_chunks_split_the_measured_gb10_cliff() -> None:
-    # GB10: 24 MiB L2. At k=5120 the 8192-row prefill GEMM ran 2x slower than
-    # BF16 in one call and fast in 2048-row calls.
-    chunks = fp8_blockscale_row_chunks(8192, 5120, 24 * _MIB)
-    assert [rows for _, rows in chunks] == [2432, 2432, 2432, 896]
+def test_row_chunks_keep_one_call_when_l2_is_large() -> None:
+    assert fp8_blockscale_row_chunks(8192, 5120, 128 * _MIB) == [(0, 8192)]
 
 
 def _sm12x_supported() -> bool:
@@ -97,10 +103,11 @@ def test_chunked_gemm_matches_one_call(device: str, out_kind: str) -> None:
 
     n, k = 256, 16384
     l2_bytes = torch.cuda.get_device_properties(device).L2_cache_size
-    budget = fp8_blockscale_row_chunks(1 << 20, k, l2_bytes)[0][1]
-    # Two full chunks plus a 20-row tail that must join the second one.
+    budget = max(128, round(l2_bytes / 2 / k / 128) * 128)
+    # Three chunks, the last one shorter than the others.
     m = 2 * budget + 20
-    assert len(fp8_blockscale_row_chunks(m, k, l2_bytes)) == 2
+    chunks = fp8_blockscale_row_chunks(m, k, l2_bytes)
+    assert len(chunks) == 3 and chunks[-1][1] < chunks[0][1]
 
     torch.manual_seed(0)
     quantized, activation_scales = _quantize(
