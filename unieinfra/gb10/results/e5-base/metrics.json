@@ -1,0 +1,43 @@
+{
+  "label": "e5-base",
+  "rev": "7f9340825",
+  "serve_args": "--trust-remote-code --attention-backend triton --moe-backend triton --chunked-prefill-size 2048 --max-model-len 8192 --max-num-seqs 64 --disable-kvstore --retraction-snapshot-ratio 0 --reasoning-parser qwen3 --tool-call-parser qwen_xml --kv-cache-dtype fp8_e4m3 --mamba-ssm-dtype bfloat16 ",
+  "ready_s": 302,
+  "kv_cache_gb": 60.19,
+  "kv_cache_slots": 1970688,
+  "kv_cache_dtype": "torch.float8_e4m3fn",
+  "bench": [
+    {
+      "shape": "unique",
+      "concurrency": 1,
+      "completed": 8,
+      "output_tok_s": 7.503854269760586,
+      "ttft_p50_ms": 617.8194269887172,
+      "ttft_p99_ms": 980.6158011581282,
+      "tpot_p50_ms": 129.6242572125194,
+      "tpot_p99_ms": 129.75726843109413
+    },
+    {
+      "shape": "unique",
+      "concurrency": 4,
+      "completed": 16,
+      "output_tok_s": 27.411896743141277,
+      "ttft_p50_ms": 2054.7465180279687,
+      "ttft_p99_ms": 2662.8989678632934,
+      "tpot_p50_ms": 130.7258362557343,
+      "tpot_p99_ms": 138.3368108724519
+    },
+    {
+      "shape": "unique",
+      "concurrency": 64,
+      "completed": 256,
+      "output_tok_s": 145.85227802784976,
+      "ttft_p50_ms": 16226.257355010603,
+      "ttft_p99_ms": 32728.510059777178,
+      "tpot_p50_ms": 313.9346001337935,
+      "tpot_p99_ms": 440.2401571352709
+    }
+  ],
+  "gsm8k": 0.935,
+  "gsm8k_n": 200
+}

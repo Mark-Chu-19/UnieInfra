@@ -21,6 +21,10 @@ each `metrics.json`. `rev` is the commit each run was measured at. All runs but 
 | e4-ctl-c8192 | 7f9340825 | `main-bf16` + FP8 KV + BF16 GDN state (E1 and E2 together) | 738 s | 36.24 GB, 1187328 slots, float8_e4m3fn | 0.915 (n=200) |
 | e4-ctl-c2048 | 7f9340825 | `e4-ctl-c8192` with `--chunked-prefill-size 2048` | 452 s | 36.94 GB, 1210368 slots, float8_e4m3fn | - |
 | e4-fp8w-c2048 | 7f9340825 | `e4-ctl-c2048` on `Qwen/Qwen3.8-27B-FP8` (128x128 block FP8 weights) | 301 s | 59.58 GB, 1952256 slots, float8_e4m3fn | 0.930 (n=200) |
+| e5-base | 7f9340825 | `e4-fp8w-c2048` again, `unique` at c=1/4/64 (E5's control) | 302 s | 60.19 GB, 1970688 slots, float8_e4m3fn | 0.935 (n=200) |
+| e5-mtp1 | 7f9340825 | `e5-base` + `--speculative-algorithm MTP --speculative-num-steps 1` | 316 s | 55.78 GB, 1718784 slots, float8_e4m3fn | 0.930 (n=200) |
+| e5-mtp2 | 7f9340825 | `e5-base` + MTP, 2 steps | 332 s | 55.18 GB, 1700352 slots, float8_e4m3fn | 0.920 (n=200) |
+| e5-mtp3 | 7f9340825 | `e5-base` + MTP, 3 steps | 332 s | 54.93 GB, 1692672 slots, float8_e4m3fn | 0.925 (n=200) |
 
 Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 
@@ -59,6 +63,18 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
     chunk costs ~3% (`e4-ctl-c8192` vs `e4-ctl-c2048`).
   - FP8 KV + BF16 state together give 97.7 tok/s on `unique` c=64 (+12% over `main-bf16`); their GSM8K
     is 0.915 against 0.935 for each flag alone, within the +-1.8 pt sampling error of 200 questions.
+- E5 (`../opt-plan.md` §6): MTP speculative decoding on the FP8 weights, against `e5-base`:
+  - `unique` c=1: 7.5 -> 9.9 / 10.3 / 11.3 tok/s with 1 / 2 / 3 steps (1.32x / 1.37x / 1.51x); TPOT p50
+    130 -> 93 / 86 / 75 ms.
+  - Mean accepted tokens per step (draft plus bonus), from the server log: 1.66 / 2.08 / 2.38 on the
+    benchmark prompts, 1.90 / 2.66 / 3.29 on GSM8K.
+  - Each verify step costs more than a plain decode step: TPOT x accepted is ~154 / ~180 / ~179 ms against
+    130 ms, so 3 steps keep only 63% of their acceptance.
+  - c=4 peaks at 2 steps (27.4 -> 34.1 tok/s, 1.24x); c=64 is flat (145.9 -> ~150 tok/s) with TPOT p50
+    314 -> 347-367 ms. GSM8K 0.920-0.930 against 0.935.
+  - `run.sh` read the KV size from the last per-pool allocation line, which is the draft's pool when
+    speculation is on (it reported 3.2-3.3 GB). It now reads the startup memory summary; the E5
+    `metrics.json` files carry the corrected values.
 
 ## baseline-bf16
 
@@ -196,3 +212,35 @@ Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
 | long | 64 | 34.0 | 107.35 s | 1054 ms | 1869 ms |
 | unique | 1 | 7.5 | 0.62 s | 130 ms | 130 ms |
 | unique | 64 | 142.9 | 17.31 s | 315 ms | 442 ms |
+
+## e5-base
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| unique | 1 | 7.5 | 0.62 s | 130 ms | 130 ms |
+| unique | 4 | 27.4 | 2.05 s | 131 ms | 138 ms |
+| unique | 64 | 145.9 | 16.23 s | 314 ms | 440 ms |
+
+## e5-mtp1
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| unique | 1 | 9.9 | 0.66 s | 93 ms | 127 ms |
+| unique | 4 | 31.9 | 0.89 s | 98 ms | 145 ms |
+| unique | 64 | 149.5 | 2.31 s | 367 ms | 667 ms |
+
+## e5-mtp2
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| unique | 1 | 10.3 | 0.69 s | 86 ms | 145 ms |
+| unique | 4 | 34.1 | 0.90 s | 92 ms | 167 ms |
+| unique | 64 | 150.6 | 2.11 s | 358 ms | 700 ms |
+
+## e5-mtp3
+
+| shape | c | out tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+|---|---|---|---|---|---|
+| unique | 1 | 11.3 | 0.72 s | 75 ms | 152 ms |
+| unique | 4 | 31.9 | 0.95 s | 88 ms | 189 ms |
+| unique | 64 | 149.7 | 2.16 s | 347 ms | 820 ms |

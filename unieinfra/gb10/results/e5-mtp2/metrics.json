@@ -1,0 +1,43 @@
+{
+  "label": "e5-mtp2",
+  "rev": "7f9340825",
+  "serve_args": "--trust-remote-code --attention-backend triton --moe-backend triton --chunked-prefill-size 2048 --max-model-len 8192 --max-num-seqs 64 --disable-kvstore --retraction-snapshot-ratio 0 --reasoning-parser qwen3 --tool-call-parser qwen_xml --kv-cache-dtype fp8_e4m3 --mamba-ssm-dtype bfloat16 --speculative-algorithm MTP --speculative-num-steps 2",
+  "ready_s": 332,
+  "kv_cache_gb": 55.18,
+  "kv_cache_slots": 1700352,
+  "kv_cache_dtype": "torch.float8_e4m3fn",
+  "bench": [
+    {
+      "shape": "unique",
+      "concurrency": 1,
+      "completed": 8,
+      "output_tok_s": 10.2667708283331,
+      "ttft_p50_ms": 690.6440809252672,
+      "ttft_p99_ms": 1003.6714256892445,
+      "tpot_p50_ms": 86.39344463388868,
+      "tpot_p99_ms": 144.8217298894365
+    },
+    {
+      "shape": "unique",
+      "concurrency": 4,
+      "completed": 16,
+      "output_tok_s": 34.083065638228426,
+      "ttft_p50_ms": 896.9687945209444,
+      "ttft_p99_ms": 2713.663359032944,
+      "tpot_p50_ms": 91.55174093660129,
+      "tpot_p99_ms": 167.1500884087694
+    },
+    {
+      "shape": "unique",
+      "concurrency": 64,
+      "completed": 256,
+      "output_tok_s": 150.5587321869017,
+      "ttft_p50_ms": 2110.5487894965336,
+      "ttft_p99_ms": 30469.550956081363,
+      "tpot_p50_ms": 357.6427838035426,
+      "tpot_p99_ms": 700.4462945303425
+    }
+  ],
+  "gsm8k": 0.92,
+  "gsm8k_n": 200
+}

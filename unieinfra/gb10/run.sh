@@ -321,8 +321,10 @@ run = open(os.path.join(d, "run.log"), errors="replace").read()
 m = {"label": label, "rev": rev, "serve_args": serve_args}
 r = re.search(r"server ready in (\d+) s", run)
 m["ready_s"] = int(r.group(1)) if r else None
-kv = re.findall(r"KV Cache is allocated\. K size: ([\d.]+) GB, V size: ([\d.]+) GB", log)
-m["kv_cache_gb"] = round(float(kv[-1][0]) + float(kv[-1][1]), 2) if kv else None
+# The startup memory summary: target plus draft KV. The per-pool "KV Cache is
+# allocated" lines end with the draft's pool when speculation is on.
+kv = re.findall(r"\| KV cache\s*\|\s*([\d.]+) \|", log)
+m["kv_cache_gb"] = float(kv[-1]) if kv else None
 slots = re.findall(r"cache view over (\d+) slots as (\S+)", log)
 if slots:
     m["kv_cache_slots"], m["kv_cache_dtype"] = int(slots[-1][0]), slots[-1][1].rstrip(",")

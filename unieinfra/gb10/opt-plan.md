@@ -211,3 +211,33 @@ H1 + H3 + H5 疊加後，c=64 的 decode step 估計約 125 + 44 + 12 ≈ **180 
 
 1. **修 FP8 GEMM 的選擇**（本地，寫 code + 測試）：在 sm12x 上大 M 不要選到變慢的 FlashInfer，例如 M > 2048 時切成 2048 一段交給 FlashInfer。這樣 chunk 8192 也能拿到 1.7x，不用靠 flag。
 2. **E5 MTP**：FP8 checkpoint 帶了 MTP 層（`mtp.fc` 等保持 BF16），在 FP8 權重上量 num-steps 1 / 2 / 3。c=1 現在 130 ms 一步，接受長度 2 就是 ~15 tok/s。
+
+## 6. E5 結果：MTP（rev 7f9340825，2026-11-30）
+
+FP8 權重 + chunk 2048 + FP8 KV + BF16 state（即 E4 的 FP8 那組），只量 `unique`，c=1 / 4 / 64，各跑 GSM8K 200 題。
+
+| | base | MTP 1 步 | MTP 2 步 | MTP 3 步 |
+|---|---|---|---|---|
+| c=1 tok/s | 7.5 | 9.9（1.32x） | 10.3（1.37x） | **11.3（1.51x）** |
+| c=1 TPOT p50 | 130 ms | 93 ms | 86 ms | 75 ms |
+| c=4 tok/s | 27.4 | 31.9 | **34.1（1.24x）** | 31.9 |
+| c=64 tok/s | 145.9 | 149.5 | 150.6 | 149.7 |
+| c=64 TPOT p50 | 314 ms | 367 ms | 358 ms | 347 ms |
+| 接受長度（bench / GSM8K） | - | 1.66 / 1.90 | 2.08 / 2.66 | 2.38 / 3.29 |
+| GSM8K（n=200） | 0.935 | 0.930 | 0.920 | 0.925 |
+
+接受長度是 server log 裡每個 request 的 `Accept_num_tokens_avg` 取平均（含 bonus token），bench 的 prompt 是 1024 token 的隨機字，GSM8K 是真實題目。
+
+判定：**E5 不過**（判準 c=1 ≥ 1.6x，最好的 3 步是 1.51x）。差距不在接受率，在每一步變貴：
+
+- 一步 verify 的實際成本 ≈ TPOT × 接受長度：1 / 2 / 3 步約 154 / 180 / 179 ms，比一般 decode 的 130 ms 多 24–50 ms。如果每步維持 130 ms，3 步在 bench 上應該有 2.38x，實際只拿到 63%。
+- 假設（待 profile 驗證）：多出來的主要是 draft。FP8 checkpoint 的 `lm_head` 是 BF16（248k × 5120，約 2.5 GB），每個 draft 步都要讀一次，在 233 GB/s 下約 11 ms；verify 的 GDN state 處理（`_verify_state_blocks`、`_replay_commit`）是第二個嫌疑。
+- c=64 本來就被 GEMM 吃滿（E4），推測解碼只多做 verify，throughput 不動，TPOT 變差；c=4 是 2 步最好。實務上 MTP 只適合低並發。
+- GSM8K 0.920–0.930，在 200 題 ±1.8 pt 的誤差內。
+
+另外：`run.sh` 原本從最後一行 `KV Cache is allocated` 讀 KV 大小，開 MTP 時那行是 draft 的 pool，報成 3.2 GB。已改成讀啟動時的 memory summary（target + draft 一共約 55 GB，比 base 少 5 GB；draft 權重只佔 0.44 GB，其餘應該是 verify 的 CUDA graph 與 state，未細查）。
+
+### 6.1 下一步
+
+1. **profile MTP 3 步的一次 decode**（nsys，c=1），拆出 draft forward、draft `lm_head`、verify、state commit。若 `lm_head` 是大頭，試 draft 用 FP8 `lm_head`（`--speculative-draft-model-quantization`）或縮小 draft 詞表。
+2. **FP8 GEMM 大 M 修正**（§5.3 第 1 項）：已在本地寫好（FlashInfer 在 SM12x 上把 A 按 L2 的一半切段），GB10 上單元測試過；microbench 與 chunk 8192 的 serving 待 GB10 空出來再量。
