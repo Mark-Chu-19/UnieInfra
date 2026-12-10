@@ -357,3 +357,35 @@ GSM8K：**0.9227**（1319 題全跑，±0.7 pt）；200 題的基準是 0.925。
 1. **E6 NVFP4**：先確認 sm_121 上有沒有可用的 FP4 GEMM。c=1 再降一半的權重讀取，可能把單流推過 15 tok/s。
 2. **chunk 2048 vs 8192**：chunk 8192 的 long c=1 TTFT 多 0.5 s、啟動多 3.5 分鐘，原因未查（§5.4）。
 3. **乾淨 build 驗證**：GB10 上的 image 是在 `src-7f9340825` 上換掉改過的檔案，不是從 source 完整 build；要上線前應該完整 build 一次重跑。
+
+## 8. TS vs vLLM（計劃，2026-12-09）
+
+目的：在同一台 GB10、同一份 benchmark 下，比 TokenSpeed 和 vLLM 各自最好的設定。
+
+### 8.1 怎麼保證 benchmark 一樣
+
+`run.sh window` 加了 `GB10_ENGINE=vllm`：只把 server 換成 `vllm serve`，其他共用。
+
+- 壓測：同一個 `vllm bench serve`（`vllm/vllm-openai:nightly-aarch64`），`--seed 0`（等於之前的預設，所以和舊結果的 prompt 相同），unique / shared / long × c=1/4/16/64，輸出 128 token，`--ignore-eos`。
+- 準確度：同一個 evalscope GSM8K，完整 1319 題（`GB10_EVAL_LIMIT=1319`），temperature 0。
+- 限制：`--gpu-memory-utilization 0.82`、max-model-len 8192、64 併發、prefill chunk 與 TS 相同、prefix cache 開。
+- vLLM 版本：用壓測 image 裡的 nightly，`metrics.json` 記下 `vllm --version`。
+- 每次跑前確認 GPU 沒有其他 process、清 page cache；四組在同一天連續跑。
+
+### 8.2 要跑的四組
+
+| run | 引擎 | 模型 | 設定 |
+|---|---|---|---|
+| V0 | vLLM | Qwen3.8-27B（BF16） | `VLLM_SERVE_ARGS` 預設（chunk 8192），對照 `main-bf16` |
+| V1 | vLLM | Qwen3.8-27B-FP8 | + `--max-num-batched-tokens 2048 --kv-cache-dtype fp8 --speculative-config '{"method":"mtp","num_speculative_tokens":3}'`，GDN state 與 TS 一樣用 BF16 |
+| T0 | TS | Qwen3.8-27B（BF16） | `main-bf16` 的參數，從 source 完整 build |
+| T1 | TS | Qwen3.8-27B-FP8 | E7 的參數，從 source 完整 build（同時完成 §7.1 的第 3 項） |
+
+V1 的參數名稱（MTP 的 `method`、GDN state dtype 的參數）在 GB10 上用 `vllm serve --help` 確認後再跑。V1 是 vLLM 能開的最佳設定：比的是兩邊各自最好，不是 TS 優化版對 vLLM 預設。
+
+### 8.3 之後（看 8.2 的結果決定順序）
+
+1. MTP 步數 2 / 4 / 5：FP8 draft head 讓多猜一步變便宜，可能讓 c=1 過 15 tok/s。
+2. E6 NVFP4：先確認 sm_121 的 FP4 GEMM 和 checkpoint。
+3. 開 MTP 後 c=64 TPOT 變高的原因。
+4. vLLM 贏的情境：profile 找差距。

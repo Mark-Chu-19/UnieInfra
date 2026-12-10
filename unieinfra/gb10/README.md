@@ -55,7 +55,15 @@ vLLM image already on the box) at concurrency 1/4/16/64 on two shapes: unique
 
 Knobs: `GB10_MODEL_REPO`, `GB10_SERVE_ARGS`, `GB10_MEM_UTIL` (default 0.82),
 `GB10_CONCURRENCY`, `GB10_BENCH_MIN_PROMPTS`, `GB10_PORT`, `GB10_SERVICE`,
-`GB10_CHECK_MEM_GB`, `GB10_GUARD_MB`, `GB10_BENCH_IMAGE`.
+`GB10_CHECK_MEM_GB`, `GB10_GUARD_MB`, `GB10_BENCH_IMAGE`, `GB10_BENCH_SEED`.
+
+**Comparing with vLLM.** `GB10_ENGINE=vllm` serves the same checkpoint with
+`vllm serve` from `GB10_VLLM_IMAGE` (default: the bench image) instead of
+TokenSpeed. Everything else is shared: the bench client, its seeded prompts,
+the shapes and concurrencies, `GB10_MEM_UTIL`, and the gsm8k eval. Its default
+flags (`VLLM_SERVE_ARGS`) set the same context, concurrency, prefill chunk and
+prefix caching as TokenSpeed's; `GB10_SERVE_ARGS` replaces them as for
+TokenSpeed. `metrics.json` records the engine and its version.
 
 The image is tagged `unieinfra:gb10-dev`, not `unieinfra:gb10-main`, which the
 GB10 CI runs its tasks in.

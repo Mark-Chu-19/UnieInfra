@@ -9,6 +9,9 @@
 #   ~/unieinfra-main/src/unieinfra/gb10/run.sh window   # level 2: serve, smoke test, benchmark
 #   ~/unieinfra-main/src/unieinfra/gb10/run.sh restore  # restart the resident service by hand
 #
+# GB10_ENGINE=vllm runs `window` on vLLM instead (GB10_VLLM_IMAGE, default the
+# bench image), with the same bench prompts and eval, for comparison.
+#
 # The image comes from prebuilt wheels when sync.sh shipped some (built on an
 # arm64 workstation by build_wheels.sh), and is otherwise built here from the
 # Dockerfile -- which needs the memory the resident service normally holds, so
@@ -76,7 +79,26 @@ LABEL="${GB10_LABEL:-run}"
 #   parsers the gateway reads the checkpoint's response_template, whose
 #   look-ahead patterns its regex engine rejects, so every chat request gets
 #   HTTP 400 invalid_parser_configuration (as serve_smg.py notes for Gemma 4).
-SERVE_ARGS="${GB10_SERVE_ARGS:---trust-remote-code --attention-backend triton --moe-backend triton --chunked-prefill-size 8192 --max-model-len 8192 --max-num-seqs 64 --disable-kvstore --retraction-snapshot-ratio 0 --reasoning-parser qwen3 --tool-call-parser qwen_xml}"
+TS_SERVE_ARGS="--trust-remote-code --attention-backend triton --moe-backend triton --chunked-prefill-size 8192 --max-model-len 8192 --max-num-seqs 64 --disable-kvstore --retraction-snapshot-ratio 0 --reasoning-parser qwen3 --tool-call-parser qwen_xml"
+# The same limits for vLLM: context, concurrent sequences, tokens per prefill
+# chunk, and prefix caching (on in TokenSpeed). vLLM has no host cache tiers to
+# turn off, and the bench and eval never call tools.
+VLLM_SERVE_ARGS="--trust-remote-code --max-model-len 8192 --max-num-seqs 64 --max-num-batched-tokens 8192 --enable-prefix-caching --reasoning-parser qwen3"
+# Engine under test: `tokenspeed`, or `vllm` to compare against. Both are
+# load-tested by the same `vllm bench serve` client with the same prompts and
+# scored by the same gsm8k eval; only the server differs.
+ENGINE="${GB10_ENGINE:-tokenspeed}"
+case "$ENGINE" in
+  tokenspeed) SERVE_ARGS="${GB10_SERVE_ARGS:-$TS_SERVE_ARGS}" READY_PATH=readiness ;;
+  vllm) SERVE_ARGS="${GB10_SERVE_ARGS:-$VLLM_SERVE_ARGS}" READY_PATH=health ;;
+  *) echo "GB10_ENGINE must be tokenspeed or vllm, got '$ENGINE'" >&2; exit 2 ;;
+esac
+# The vLLM build that serves when ENGINE=vllm: the bench image, so one pinned
+# vLLM is both the load generator and the engine compared against.
+VLLM_IMAGE="${GB10_VLLM_IMAGE:-$BENCH_IMAGE}"
+# Seed of the bench's random prompts. 0 is `vllm bench serve`'s default, so
+# runs from before it was passed drew the same prompts.
+BENCH_SEED="${GB10_BENCH_SEED:-0}"
 # `check` only: container memory cap, and the host MemAvailable floor below
 # which the watchdog kills the test.
 CHECK_MEM_GB="${GB10_CHECK_MEM_GB:-5}"
@@ -242,9 +264,10 @@ cmd_restore() {
 wait_ready() {
   local deadline=$((SECONDS + 3600))
   while ((SECONDS < deadline)); do
-    # /readiness, as the CI model tests use: the gateway in front of the engine
-    # answers /v1/models before the engine has loaded the model.
-    if curl -sf "http://127.0.0.1:$PORT/readiness" >/dev/null; then return 0; fi
+    # TokenSpeed: /readiness, as the CI model tests use: the gateway in front of
+    # the engine answers /v1/models before the engine has loaded the model.
+    # vLLM starts its API server only once the engine is up.
+    if curl -sf "http://127.0.0.1:$PORT/$READY_PATH" >/dev/null; then return 0; fi
     if ! docker exec "$CTR" bash -c '[ ! -f /logs/serve.pid ] || kill -0 "$(cat /logs/serve.pid)"' 2>/dev/null; then
       tail -50 "$LOGDIR/serve.log"
       die "server exited before becoming ready (log: $LOGDIR/serve.log)"
@@ -275,7 +298,7 @@ bench() {
     -v "$MODEL_DIR:/models/model:ro" -v "$LOGDIR:/logs" "$BENCH_IMAGE" bench serve \
     --backend openai --base-url "http://127.0.0.1:$PORT" --endpoint /v1/completions \
     --model "$MODEL_ID" --tokenizer /models/model \
-    --dataset-name random --random-prefix-len "$prefix" \
+    --dataset-name random --seed "$BENCH_SEED" --random-prefix-len "$prefix" \
     --random-input-len "$inlen" --random-output-len "$outlen" --ignore-eos \
     --num-prompts "$n" --max-concurrency "$conc" \
     --percentile-metrics ttft,tpot,itl,e2el --metric-percentiles 50,99 \
@@ -313,21 +336,31 @@ eval_gsm8k() {
 # One JSON per run with what the charts need: startup, cache size, every
 # benchmark point, and the gsm8k score.
 write_metrics() {
-  python3 - "$LOGDIR" "$LABEL" "$(src_rev)" "$SERVE_ARGS" <<'PY'
+  python3 - "$LOGDIR" "$LABEL" "$(src_rev)" "$SERVE_ARGS" "$ENGINE" "$ENGINE_VERSION" <<'PY'
 import glob, json, os, re, sys
-d, label, rev, serve_args = sys.argv[1:5]
+d, label, rev, serve_args, engine, engine_version = sys.argv[1:7]
 log = open(os.path.join(d, "serve.log"), errors="replace").read()
 run = open(os.path.join(d, "run.log"), errors="replace").read()
-m = {"label": label, "rev": rev, "serve_args": serve_args}
+m = {"label": label, "rev": rev, "engine": engine, "engine_version": engine_version,
+     "serve_args": serve_args}
 r = re.search(r"server ready in (\d+) s", run)
 m["ready_s"] = int(r.group(1)) if r else None
-# The startup memory summary: target plus draft KV. The per-pool "KV Cache is
-# allocated" lines end with the draft's pool when speculation is on.
-kv = re.findall(r"\| KV cache\s*\|\s*([\d.]+) \|", log)
-m["kv_cache_gb"] = float(kv[-1]) if kv else None
-slots = re.findall(r"cache view over (\d+) slots as (\S+)", log)
-if slots:
-    m["kv_cache_slots"], m["kv_cache_dtype"] = int(slots[-1][0]), slots[-1][1].rstrip(",")
+# KV size in GiB, which both engines log (TokenSpeed's summary says "GB" but
+# divides by 2**30).
+if engine == "vllm":
+    kv = re.findall(r"Available KV cache memory: ([\d.]+) GiB", log)
+    slots = re.findall(r"GPU KV cache size: ([\d,]+) tokens", log)
+    m["kv_cache_gb"] = float(kv[-1]) if kv else None
+    if slots:
+        m["kv_cache_slots"] = int(slots[-1].replace(",", ""))
+else:
+    # The startup memory summary: target plus draft KV. The per-pool "KV Cache
+    # is allocated" lines end with the draft's pool when speculation is on.
+    kv = re.findall(r"\| KV cache\s*\|\s*([\d.]+) \|", log)
+    m["kv_cache_gb"] = float(kv[-1]) if kv else None
+    slots = re.findall(r"cache view over (\d+) slots as (\S+)", log)
+    if slots:
+        m["kv_cache_slots"], m["kv_cache_dtype"] = int(slots[-1][0]), slots[-1][1].rstrip(",")
 m["bench"] = []
 for f in sorted(glob.glob(os.path.join(d, "bench-*.json"))):
     shape, conc = re.match(r"bench-(\w+)-c(\d+)\.json", os.path.basename(f)).groups()
@@ -355,6 +388,8 @@ cmd_window() {
   [ -f "$MODEL_DIR/config.json" ] || die "no model at $MODEL_DIR; run prep first"
   [ -f "$WORK/src/unieinfra/gb10/Dockerfile" ] || die "no source; run sync.sh first"
   docker image inspect "$BENCH_IMAGE" >/dev/null 2>&1 || die "no $BENCH_IMAGE; run prep first"
+  [ "$ENGINE" = tokenspeed ] || docker image inspect "$VLLM_IMAGE" >/dev/null 2>&1 ||
+    die "no $VLLM_IMAGE; docker pull it first"
   open_log "window-$LABEL"
   [ -n "${TMUX:-}${STY:-}" ] || log "WARNING: not in tmux/screen; an SSH drop ends the window early"
 
@@ -376,22 +411,36 @@ cmd_window() {
   sync && echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
   free -g | head -2
 
-  log "[1/4] image"
-  ensure_image
+  log "[1/4] image ($ENGINE)"
+  [ "$ENGINE" = vllm ] || ensure_image
 
   docker rm -f "$CTR" >/dev/null 2>&1 || true
   sync && echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
-  docker run -d --name "$CTR" --gpus all --ipc=host --network host --shm-size 16g \
-    "${RUNTIME_ENV[@]}" \
-    -v "$MODEL_DIR:/models/model:ro" -v "$WORK/src:/src:ro" \
-    -v "$WORK/cache:/root/.cache" -v "$LOGDIR:/logs" \
-    "$IMAGE" sleep infinity >/dev/null
+  if [ "$ENGINE" = vllm ]; then
+    # The image's entrypoint is the API server; keep the container idle and
+    # start the server below, as for TokenSpeed.
+    docker run -d --name "$CTR" --gpus all --ipc=host --network host --shm-size 16g \
+      -e HOME=/root -v "$MODEL_DIR:/models/model:ro" \
+      -v "$WORK/cache:/root/.cache" -v "$LOGDIR:/logs" \
+      --entrypoint sleep "$VLLM_IMAGE" infinity >/dev/null
+    ENGINE_VERSION="vllm $(docker exec "$CTR" vllm --version 2>/dev/null | tail -1)"
+  else
+    docker run -d --name "$CTR" --gpus all --ipc=host --network host --shm-size 16g \
+      "${RUNTIME_ENV[@]}" \
+      -v "$MODEL_DIR:/models/model:ro" -v "$WORK/src:/src:ro" \
+      -v "$WORK/cache:/root/.cache" -v "$LOGDIR:/logs" \
+      "$IMAGE" sleep infinity >/dev/null
+    ENGINE_VERSION="tokenspeed src-$(src_rev)"
+  fi
+  log "engine: $ENGINE_VERSION"
 
-  log "[2/4] kernel plugins"
-  docker exec "$CTR" python3 -m tokenspeed_kernel.plugins list | tee "$LOGDIR/plugins.txt"
+  if [ "$ENGINE" = tokenspeed ]; then
+    log "[2/4] kernel plugins"
+    docker exec "$CTR" python3 -m tokenspeed_kernel.plugins list | tee "$LOGDIR/plugins.txt"
+  fi
 
   log "[3/4] serve and smoke test (first start JIT-compiles for sm_121; can take a while)"
-  docker exec -d "$CTR" bash -lc "echo \$\$ >/logs/serve.pid; exec tokenspeed serve \
+  docker exec -d "$CTR" bash -lc "echo \$\$ >/logs/serve.pid; exec $ENGINE serve \
     /models/model --host 127.0.0.1 --port $PORT --gpu-memory-utilization $MEM_UTIL \
     $SERVE_ARGS >/logs/serve.log 2>&1"
   t0=$SECONDS
