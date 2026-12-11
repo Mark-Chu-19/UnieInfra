@@ -29,7 +29,7 @@ each `metrics.json`. `rev` is the commit each run was measured at. All runs but 
 | e5b-mtp3-fp8head | 8079924ea | `e5-mtp3` + `--speculative-draft-lm-head-quantization fp8` | 316 s | 53.29 GB, 1641984 slots, float8_e4m3fn | 0.925 (n=200) |
 | e7-stack | 8079924ea | FP8 weights (row-chunked GEMM) + FP8 KV + BF16 GDN state + MTP 3 steps with the FP8 draft head; full bench | 316 s | 53.29 GB, 1641984 slots, float8_e4m3fn | 0.9227 (n=1319) |
 
-Readings (details in `../plan.md` §2 and `../kernel_zoo.md` §E):
+Readings (details in `../../../plan.md` §2 and `../../../kernel_zoo.md` §E):
 
 - c=1 TPOT 223-225 ms = 52 GB of BF16 weights at ~233 GB/s, 85% of the 273 GB/s bus: BF16 decode is at its ceiling.
 - FP8 KV: +0-7% throughput, 2x KV slots, GSM8K 0.97 vs 0.945; no downside measured.

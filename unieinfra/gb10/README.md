@@ -84,12 +84,17 @@ through it while the service is down.
 
 ## Where the rest lives
 
+The scripts and the notes on the hardware are shared by every model; each
+model's experiments live in their own folder under `models/`.
+
 - `plan.md` -- the research plan for beating vLLM on GB10: roofline, measured
   baseline, work packages, milestones, open questions.
-- `opt-plan.md` -- the next round of optimization experiments for Qwen3.8-27B:
-  bottleneck breakdown of the current baseline, hypotheses with expected numbers,
-  and the experiments that test them.
 - `kernel_zoo.md` -- pitfalls hit on sm_12x and unified memory (symptom, root
   cause, fix, how to catch it) and optimization candidates.
-- `results/` -- `metrics.json` summaries of every level 2 run, with a README
-  that tabulates them.
+- `models/<model>/opt-plan.md` -- that model's optimization experiments:
+  bottleneck breakdown of its baseline, hypotheses with expected numbers, and
+  the experiments that test them.
+- `models/<model>/results/` -- `metrics.json` summaries of that model's level 2
+  runs, with a README that tabulates them.
+
+Models so far: `models/qwen3.8-27b/`.

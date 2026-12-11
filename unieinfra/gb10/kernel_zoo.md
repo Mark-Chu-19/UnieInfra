@@ -219,7 +219,7 @@ NVIDIA 的 compute capability 是兩條產品線，不是一條階梯：sm_100/1
      加 `load_kv_cache_scales`（upstream 層級的工作），加了之後 GB10 上才會輪到上面第 2 點的縫。
      選 checkpoint 時先看 `hf_quant_config.json` 有沒有 `kv_cache_quant_algo`。
 - BF16 KV cache 不受影響：attention 層對非 FP8 cache 直接忽略 scale（`paged_attention.py` L165）。
-  GB10 上 fp8 KV 的收益實測只有 +0–7% 吞吐、2 倍槽位（results/），所以「先用 BF16 KV」是合理的
+  GB10 上 fp8 KV 的收益實測只有 +0–7% 吞吐、2 倍槽位（models/qwen3.8-27b/results/），所以「先用 BF16 KV」是合理的
   繞法。GB10 上 **沒有** Triton 以外的 attention kernel 可選：trtllm-gen 要 sm_100、FA2 沒有
   aarch64 build、plugin 的 FlashInfer decode 只收 bf16/fp16。
 - 修法候選：Triton kernel 多宣告 scaled-fp8 signature 並在 upcast 後乘 descale（FlashInfer
@@ -276,7 +276,7 @@ NVIDIA 的 compute capability 是兩條產品線，不是一條階梯：sm_100/1
     與數值測試。
   - `test_attention.py`：nctu6 的 `e405b044b` 讓 `require()` 帶 head_dim trait，跟我們的 head_dim
     256 case 不衝突，兩邊都留。
-- 文件裡 rebase 前的 hash 已換成現在的；`results/` 與量測紀錄裡的 rev 是當時量測的版本，**不改**，
+- 文件裡 rebase 前的 hash 已換成現在的；`models/qwen3.8-27b/results/` 與量測紀錄裡的 rev 是當時量測的版本，**不改**，
   它們都量在這次 rebase 之前。
 - rebase 後只在 Mac 上做過 `py_compile` 與 `pre-commit run --all-files`，**GB10 上 level 1 / 2 都還沒跑**。
 

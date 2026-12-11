@@ -70,7 +70,7 @@ LABEL="${GB10_LABEL:-run}"
 # with the changes GB10 needs to start at all.
 # - `--attention-backend triton`: the Triton MHA kernels are the ones that run
 #   on sm_12x. They take a bf16 q over a bf16 or an fp8 cache, so
-#   `--kv-cache-dtype fp8_e4m3` also starts (results/README.md: fp8-kv); only
+#   `--kv-cache-dtype fp8_e4m3` also starts (models/qwen3.8-27b/results/README.md: fp8-kv); only
 #   fa3/fa4 cast q to fp8. The default stays bf16 KV, the measured baseline.
 # - `--disable-kvstore --retraction-snapshot-ratio 0`: both host tiers are on by
 #   default and sized off the device cache (103 GB for Qwen3.8-27B), but on GB10

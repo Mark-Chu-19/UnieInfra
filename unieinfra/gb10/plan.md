@@ -3,7 +3,7 @@
 更新：2026-10-20。範圍：單台 DGX Spark（GB10, sm_121），單 GPU，單機。
 對照組：vLLM（主要）、SGLang（公開數字）。
 基準模型：Qwen3.8-27B（BF16 GDN hybrid，52 GB，自帶 MTP 層）；第二階段加 MoE（Qwen3.6-35B-A3B，CI 已有）。
-相關筆記：同目錄的 `kernel_zoo.md`（踩坑與優化候選，A–E 節；本計畫接在它的 E 節之後）與 `results/`（每次 level 2 的 `metrics.json` 摘要）。
+相關筆記：同目錄的 `kernel_zoo.md`（踩坑與優化候選，A–E 節；本計畫接在它的 E 節之後）與 `models/qwen3.8-27b/results/`（每次 level 2 的 `metrics.json` 摘要）。
 
 ---
 
@@ -80,7 +80,7 @@ vLLM 自己的 Spark 文章建議 `--max-num-seqs 4`（「超過 4 個 TTFT 會�
 
 ## 2. 現況：我們的實測 vs. 公開的 vLLM / SGLang 數字
 
-### 2.1 TS 在 GB10（rev 4d5ed6d0，upstream main + bring-up 修正，無 plugin，util 0.6，`results/baseline-bf16/`）
+### 2.1 TS 在 GB10（rev 4d5ed6d0，upstream main + bring-up 修正，無 plugin，util 0.6，`models/qwen3.8-27b/results/baseline-bf16/`）
 
 | shape | c | 總 tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
 |---|---|---|---|---|---|
@@ -95,7 +95,7 @@ vLLM 自己的 Spark 文章建議 `--max-num-seqs 4`（「超過 4 個 TTFT 會�
 FP8 KV cache（`fp8-kv` run）：吞吐 +0–7%，KV 槽位 2 倍，GSM8K 0.97 vs 0.945（200 題），沒有壞處。
 Ready time：482–497 s。
 
-兩個後續 run（`results/`）：
+兩個後續 run（`models/qwen3.8-27b/results/`）：
 
 - `plugin-fp8kv`（rev cf5d6b15，plugin 裝好）：數字跟 `fp8-kv` 一樣（unique c=64 92.6、GSM8K 0.965）。預期中：`--attention-backend triton` 把 solution 鎖死，plugin 的 FlashInfer decode 選不到（kernel_zoo C4）。量 plugin 效益要先拿掉這個旗標。
 - `prefill-proof`（rev 07696f3d）：`long` c=64 TPOT p50 1,998 ms vs `longshared` c=64（同樣的 6144-token decode context，但前綴共用、幾乎沒有 prefill）435 ms。**同一個 decode 工作量，有沒有別人的 prefill 夾在中間差 4.6 倍** —— 直接證實下面「prefill 打斷 decode」的拆解，也是 WP4 的依據。
@@ -338,7 +338,7 @@ Ready time：482–497 s。
 
 ## 8. 參考資料
 
-- 樹內：`unieinfra/gb10/results/`（四個 run 的 metrics.json 與表格）；`unieinfra/gb10/kernel_zoo.md`；`unieinfra/gb10/README.md`；`docs/design/{scheduler,tree-speculation,cache-concepts}.md`；plugin `unieinfra/kernel-sm120/docs/kernel-provenance.md`。
+- 樹內：`unieinfra/gb10/models/qwen3.8-27b/results/`（四個 run 的 metrics.json 與表格）；`unieinfra/gb10/kernel_zoo.md`；`unieinfra/gb10/README.md`；`docs/design/{scheduler,tree-speculation,cache-concepts}.md`；plugin `unieinfra/kernel-sm120/docs/kernel-provenance.md`。
 - GB10 規格：https://docs.nvidia.com/dgx/dgx-spark/hardware.html
 - vLLM 官方 Spark 文章（設定、數字、限制）：https://vllm.ai/blog/2026-06-01-vllm-dgx-spark
 - Qwen3.8-27B 各引擎對照（SGLang+DSpark 34–38 tok/s）：https://forums.developer.nvidia.com/t/qwen3-8-27b-at-34-38-tok-s-on-dgx-spark-open-source-one-command-setup-sglang-nvfp4-dspark/380257
